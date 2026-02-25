@@ -1,0 +1,1161 @@
+#include <Arduino.h>
+#include <SPI.h>
+#include <TFT_eSPI.h> 
+#include <ESP8266WiFi.h>
+#include <NTPClient.h>
+#include <WiFiUdp.h>
+#include <DHT.h>
+#include <ESP8266HTTPClient.h>
+#include <WiFiClientSecureBearSSL.h>
+#include <ArduinoJson.h>
+
+// --- FIX XUNG ĐỘT THƯ VIỆN FS (Bị TFT_eSPI chặn) ---
+namespace fs {
+  class FS;
+  class File;
+  class Dir;
+}
+using fs::FS;
+using fs::File;
+using fs::Dir;
+
+#include <WiFiManager.h>
+#include <ESP8266WebServer.h>
+#include <LittleFS.h>
+#include "LunarDate.h"
+
+
+// --- CONFIG ---
+#define DHTPIN 2      // D4
+#define DHTTYPE DHT21  // AM2301 là DHT21
+#define BUZZER_PIN 15  // D8
+#define SNOOZE_BTN_PIN D3 // Flash Button
+
+// Xóa khai báo ssid/password cứng ở đây
+
+
+// --- DYNAMIC LOCATION ---
+struct LocationConfig {
+  String city = "HO CHI MINH";
+  float lat = 10.82;
+  float lon = 106.63;
+};
+LocationConfig locConfig;
+// --- OBJECTS ---
+TFT_eSPI tft = TFT_eSPI(); 
+DHT dht(DHTPIN, DHTTYPE);
+WiFiUDP ntpUDP;
+NTPClient timeClient(ntpUDP, "pool.ntp.org", 7*3600); 
+vn_lunar lunarInfo;
+ESP8266WebServer server(80);
+
+
+
+// --- GLOBALS ---
+unsigned long lastTimeUpdate = 0;
+unsigned long lastSensorUpdate = 0;
+unsigned long lastWeatherUpdate = 0;
+String lastTimeStr = "";
+int dailyTempMax[3] = {0,0,0};
+int dailyTempMin[3] = {0,0,0};
+int dailyCode[3] = {0,0,0}; 
+int currentTemp = 0;
+int currentCode = 0;
+int isDay = 1;
+float todayMoonPhase = 0.0; // 0.0 to 1.0
+float lastRenderedTemp = -999; 
+float lastRenderedHum = -999;
+bool weatherLoaded = false;
+
+// ALARM GLOBALS
+struct AlarmConfig {
+  String time = "00:00";
+  String date = "2024-01-01";
+  String note = "";
+  bool enabled = false;
+  bool sound = true;
+};
+
+const int MAX_ALARMS = 5;
+AlarmConfig alarmsList[MAX_ALARMS];
+int alarmCount = 0;
+
+bool isAlarmRinging = false;
+unsigned long alarmStopTimeout = 0; // Tự tắt sau 1 phút
+unsigned long alarmStartTime = 0;   // Để tính nhịp điệu còi
+unsigned long lastBuzzerToggle = 0;
+bool buzzerState = false;
+bool needScreenRefresh = false;
+
+String ringingAlarmNote = "";
+bool ringingAlarmSound = true;
+String lastTriggeredMinute = ""; // Lưu phút bị báo động để chống kêu kép
+bool confirmationBeepPending = false;
+unsigned long confirmationBeepEndTime = 0;
+
+// Button Debounce
+bool lastButtonState = HIGH; // PULLUP -> HIGH là nhả, LOW là nhấn
+unsigned long lastDebounceTime = 0;
+
+// --- WEB APP HTML ---
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE HTML><html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP8266 Alarms</title>
+  <style>
+    body { font-family: Arial; text-align: center; background-color: #121212; color: white; padding: 20px;}
+    h2 { color: #07E0; margin-bottom: 20px;}
+    .card { background: #222; border-radius: 10px; padding: 15px; margin-bottom: 15px; border: 1px solid #444;}
+    input, button { padding: 10px; margin: 5px; border-radius: 5px; border: none; font-size: 16px; outline: none;}
+    input[type=time], input[type=date], input[type=text] { width: 80%; max-width: 300px; background: #333; color: white; }
+    .btn { background-color: #007bff; color: white; cursor: pointer; width: 100%; max-width: 320px; font-weight: bold;}
+    .btn-save { background-color: #28a745; margin-top:20px;}
+    .btn-del { background-color: #dc3545; color: white; width: auto; font-size: 12px; float: right; cursor: pointer; padding: 5px 10px;}
+    .switch-cont { display: flex; justify-content: space-between; align-items: center; margin: 10px auto; width: 80%; max-width: 300px;}
+    .switch { position: relative; display: inline-block; width: 50px; height: 28px; }
+    .switch input { display:none;}
+    .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #ccc; transition: .4s; border-radius: 34px;}
+    .slider:before { position: absolute; content: ""; height: 20px; width: 20px; left: 4px; bottom: 4px; background-color: white; transition: .4s; border-radius: 50%;}
+    input:checked + .slider { background-color: #2196F3; }
+    input:checked + .slider:before { transform: translateX(22px); }
+  </style>
+</head>
+<body>
+  <h2>Settings</h2>
+  <div class="card">
+    <h3 style="color:#07E0; margin-top:0">Location</h3>
+    <input type="text" id="cityName" placeholder="City Name (e.g. Da Lat)">
+    <button type="button" class="btn" style="background-color:#444;" onclick="searchCity()">Search City</button>
+    <div id="cityResult" style="margin-top:10px; font-weight:bold; color:#FFD700"></div>
+    <button type="button" id="saveLocBtn" class="btn btn-save" style="display:none;" onclick="saveLocation()">Save Location</button>
+  </div>
+  
+  <h3 style="color:#07E0;">Alarms</h3>
+  <div id="alarms"></div>
+  <button type="button" class="btn" onclick="addAlarm()">+ Add Alarm</button><br>
+  <button type="button" class="btn btn-save" onclick="saveAlarms()">Save All Alarms</button>
+  
+  <br><br><br>
+  <form action="/stop_alarm" method="GET">
+     <input style="background-color: #dc3545; font-weight: bold;" type="submit" value="STOP ALARM RINGING" class="btn">
+  </form>
+
+<script>
+let alarms = [];
+let openCards = [];
+let locData = { city: "HO CHI MINH", lat: 10.82, lon: 106.63 };
+
+function removeAccents(str) {
+  return str.normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd').replace(/Đ/g, 'D');
+}
+
+window.onload = () => {
+  fetch('/api/location').then(r=>r.json()).then(data => {
+    if(data.city) {
+        locData = data;
+        document.getElementById('cityName').value = data.city;
+        document.getElementById('cityResult').innerText = `Current: ${data.city} (${data.lat}, ${data.lon})`;
+    }
+  }).catch(e => console.error(e));
+
+  fetch('/api/alarms').then(r=>r.json()).then(data => {
+    if(Array.isArray(data)) alarms = data;
+    else alarms = [];
+    render();
+  }).catch(e => {
+    console.error(e);
+    alarms = [];
+    render();
+  });
+};
+
+function searchCity() {
+  const cn = document.getElementById('cityName').value;
+  if(!cn) return;
+  document.getElementById('cityResult').innerText = "Searching...";
+  fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cn)}&count=1&language=en&format=json`)
+  .then(r=>r.json())
+  .then(data => {
+    if(data.results && data.results.length > 0) {
+      locData.city = removeAccents(data.results[0].name).toUpperCase();
+      locData.lat = data.results[0].latitude;
+      locData.lon = data.results[0].longitude;
+      document.getElementById('cityResult').innerText = `Found: ${locData.city} (${locData.lat}, ${locData.lon})`;
+      document.getElementById('saveLocBtn').style.display = "block";
+    } else {
+      document.getElementById('cityResult').innerText = "City not found!";
+      document.getElementById('saveLocBtn').style.display = "none";
+    }
+  }).catch(e => {
+    document.getElementById('cityResult').innerText = "Search failed!";
+  });
+}
+
+function saveLocation() {
+  fetch('/api/location', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(locData)
+  }).then(r => {
+    if(r.ok) {
+       alert('Location Saved!');
+       document.getElementById('saveLocBtn').style.display = "none";
+    }
+  });
+}
+
+function syncLocal() {
+  for(let i=0; i<alarms.length; i++){
+    if(document.getElementById(`d_${i}`)) {
+      alarms[i].date = document.getElementById(`d_${i}`).value;
+      alarms[i].time = document.getElementById(`t_${i}`).value;
+      alarms[i].note = document.getElementById(`n_${i}`).value;
+      alarms[i].enabled = document.getElementById(`e_${i}`).checked;
+      alarms[i].sound = document.getElementById(`s_${i}`).checked;
+    }
+  }
+}
+
+function toggleCard(i) {
+  syncLocal();
+  openCards[i] = !openCards[i];
+  render();
+}
+
+function render() {
+  const container = document.getElementById('alarms');
+  container.innerHTML = '';
+  alarms.forEach((a, i) => {
+    let stat = a.enabled ? "<span style='color:#28a745'>[ON]</span>" : "<span style='color:#dc3545'>[OFF]</span>";
+    container.innerHTML += `
+      <div class="card" style="padding:10px;">
+        <div onclick="toggleCard(${i})" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
+          <h3 style="margin:5px; color:#07E0; font-size:18px;">Alarm ${i+1} - ${a.time} ${stat}</h3>
+          <span style="font-size:20px;">${openCards[i] ? '🔼' : '🔽'}</span>
+        </div>
+        <div id="body_${i}" style="display:${openCards[i] ? 'block' : 'none'}; margin-top:10px; border-top:1px solid #444; padding-top:15px;">
+          <button class="btn-del" onclick="delAlarm(${i})">X Delete</button>
+          <div style="clear:both"></div>
+          <input type="date" id="d_${i}" value="${a.date}" required><br>
+          <input type="time" id="t_${i}" value="${a.time}" required><br>
+          <input type="text" id="n_${i}" value="${a.note}" placeholder="Note..." maxlength="40"><br>
+          <div class="switch-cont">
+            <span>Enable:</span>
+            <label class="switch"><input type="checkbox" id="e_${i}" ${a.enabled?'checked':''}><span class="slider"></span></label>
+          </div>
+          <div class="switch-cont">
+            <span>Sound Beep:</span>
+            <label class="switch"><input type="checkbox" id="s_${i}" ${a.sound?'checked':''}><span class="slider"></span></label>
+          </div>
+        </div>
+      </div>
+    `;
+  });
+}
+function addAlarm() {
+  if(alarms.length >= 5) { alert("Max 5 alarms!"); return; }
+  
+  syncLocal(); // Save current inputs before re-rendering
+  
+  let now = new Date();
+  let df = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
+  let tf = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
+  
+  alarms.push({time:tf, date:df, note:"", enabled:true, sound:true});
+  openCards.push(true); // Open newly added alarm
+  render();
+}
+function delAlarm(i) { 
+  syncLocal();
+  alarms.splice(i, 1); 
+  openCards.splice(i, 1);
+  render(); 
+}
+function saveAlarms() {
+  syncLocal();
+  fetch('/api/alarms', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(alarms)
+  }).then(r => {
+    if(r.ok) alert('Saved successfully!');
+  });
+}
+</script>
+</body>
+</html>)rawliteral";
+
+// --- LITTLEFS CONFIGURATION ---
+void saveAlarmConfig() {
+  File f = LittleFS.open("/alarms.json", "w");
+  if (f) {
+    JsonDocument doc;
+    for (int i=0; i<alarmCount; i++) {
+        JsonObject obj = doc.add<JsonObject>();
+        obj["time"] = alarmsList[i].time;
+        obj["date"] = alarmsList[i].date;
+        obj["note"] = alarmsList[i].note;
+        obj["enabled"] = alarmsList[i].enabled;
+        obj["sound"] = alarmsList[i].sound;
+    }
+    serializeJson(doc, f);
+    f.close();
+    Serial.println("Alarms saved to LittleFS");
+  } else {
+    Serial.println("Failed to open file for writing alarms");
+  }
+}
+
+void loadAlarmConfig() {
+  if (LittleFS.exists("/alarms.json")) {
+    File f = LittleFS.open("/alarms.json", "r");
+    if (f) {
+      JsonDocument doc;
+      DeserializationError err = deserializeJson(doc, f);
+      if(!err) {
+          alarmCount = doc.size();
+          if (alarmCount > MAX_ALARMS) alarmCount = MAX_ALARMS;
+          
+          for(int i=0; i<alarmCount; i++) {
+              alarmsList[i].time = doc[i]["time"] | "00:00";
+              alarmsList[i].date = doc[i]["date"] | "2024-01-01";
+              alarmsList[i].note = doc[i]["note"] | "";
+              alarmsList[i].enabled = doc[i]["enabled"] | false;
+              alarmsList[i].sound = doc[i]["sound"] | true;
+          }
+          Serial.print("Loaded Alarms count: "); Serial.println(alarmCount);
+      }
+      f.close();
+    }
+  } else {
+    Serial.println("No saved alarms.json found");
+  }
+}
+
+void saveLocationConfig() {
+  File f = LittleFS.open("/location.json", "w");
+  if (f) {
+    JsonDocument doc;
+    doc["city"] = locConfig.city;
+    doc["lat"] = locConfig.lat;
+    doc["lon"] = locConfig.lon;
+    serializeJson(doc, f);
+    f.close();
+    Serial.println("Location saved to LittleFS");
+  }
+}
+
+void loadLocationConfig() {
+  if (LittleFS.exists("/location.json")) {
+    File f = LittleFS.open("/location.json", "r");
+    if (f) {
+      JsonDocument doc;
+      DeserializationError err = deserializeJson(doc, f);
+      if(!err) {
+          locConfig.city = doc["city"] | "HO CHI MINH";
+          locConfig.lat = doc["lat"] | 10.82;
+          locConfig.lon = doc["lon"] | 106.63;
+      }
+      f.close();
+    }
+  }
+}
+
+// --- COLORS (CYBERPUNK / NEON) ---
+#define COLOR_BG      0x0000 
+#define COLOR_TEXT    0xFFFF 
+#define NEON_GREEN    0x07E0 
+#define NEON_PURPLE   0x780F 
+#define NEON_BLUE     0x001F 
+#define NEON_YELLOW   0xFFE0 
+#define COLOR_GREY    0x39C7 
+
+// --- HELPER: MOON PHASE CALC ---
+float calculateMoonPhase(time_t now) {
+   // Known New Moon: Jan 22 2023 20:53 UTC = 1674420780
+   // Lunar Cycle: 2551443 seconds
+   unsigned long knownNewMoon = 1674420780; 
+   unsigned long cycle = 2551443;
+   
+   if(now < knownNewMoon) return 0.5; 
+   
+   unsigned long diff = now - knownNewMoon;
+   float phase = (float)(diff % cycle) / (float)cycle;
+   return phase;
+}
+
+// --- ICONS (PRIMITIVES) ---
+void drawCloud(int x, int y, int size, uint16_t color) {
+  tft.fillCircle(x - size, y + size/2, size, color); 
+  tft.fillCircle(x + size * 1.5, y + size/2, size, color); 
+  tft.fillCircle(x + size/2, y - size/2, size * 1.2, color);  
+  tft.fillRect(x - size, y + size/2, size * 2.5, size, color); 
+}
+
+void drawSun(int x, int y, int size, uint16_t color) {
+  tft.fillCircle(x + size, y, size * 1.2, color);
+  // Rays could be added here
+}
+
+void drawMoon(int x, int y, int size, uint16_t color) {
+  tft.fillCircle(x, y, size, color);
+  tft.fillCircle(x - size/3, y - size/3, size, COLOR_BG); // Eclipse effect
+}
+
+void drawWeatherIcon(int x, int y, int code, bool large, bool forceDay) {
+  int size = large ? 15 : 6;
+  
+  if (code <= 3) { 
+     // Use Sun if forced Day OR it is currently Day
+     if (forceDay || isDay) drawSun(x, y, size, NEON_YELLOW);
+     else drawMoon(x, y, size * 1.2, NEON_YELLOW);
+     
+     if (code > 0) drawCloud(x + size, y + size/2, size, TFT_WHITE); 
+  } else if (code >= 45 && code <= 48) { 
+     drawCloud(x, y, size, TFT_DARKGREY);
+  } else if (code >= 51) { 
+     drawCloud(x, y, size, TFT_DARKGREY);
+     tft.fillCircle(x, y + size*2, size/2, NEON_BLUE);
+  } else {
+     drawCloud(x, y, size, TFT_WHITE);
+  }
+}
+
+void drawMoonPhase(int x, int y, float phase, bool large) {
+  int r = large ? 15 : 6;
+  tft.fillCircle(x, y, r, COLOR_BG); // Clear
+  
+  // Phase 0.0: New, 0.25: First Q, 0.5: Full, 0.75: Last Q
+  
+  if(phase <= 0.1 || phase >= 0.9) { // New Moon
+     tft.drawCircle(x, y, r, NEON_YELLOW);
+  } else if (phase >= 0.4 && phase <= 0.6) { // Full Moon
+     tft.fillCircle(x, y, r, NEON_YELLOW);
+  } else { // Crescent/Quarter
+     // Simple representation: Yellow circle with Black offset
+     tft.fillCircle(x, y, r, NEON_YELLOW);
+     int offset = (phase < 0.5) ? -r/2 : r/2; // Left or Right shadow
+     tft.fillCircle(x + offset, y, r * 0.8, COLOR_BG);
+  }
+}
+
+// --- ICONS (SENSOR) ---
+void drawIconThermometer(int x, int y, int size, uint16_t color) {
+  // Bulb
+  tft.fillCircle(x, y + 4, 3, color);
+  // Stem
+  tft.fillRect(x - 1, y - 6, 3, 10, color);
+}
+
+void drawIconDrop(int x, int y, int size, uint16_t color) {
+   // Circle bottom
+   tft.fillCircle(x, y + 2, 3, color);
+   // Triangle top
+   tft.fillTriangle(x - 3, y + 1, x + 3, y + 1, x, y - 6, color);
+}
+
+void drawIconHuman(int x, int y, int size, uint16_t color) {
+    // Head
+    tft.fillCircle(x, y - 4, 2, color);
+    // Body (Shoulders)
+    tft.fillTriangle(x - 5, y + 5, x + 5, y + 5, x, y - 1, color);
+}
+
+// --- HELPER: DRAW HALF GAUGE ---
+void drawHalfGauge(int x, int y, int r, float value, float minVal, float maxVal, uint16_t color, String label, String valueStr) {
+  int angleStart = 180;
+  int angleEnd = 360; 
+  int thickness = 6;
+  
+  // Xóa đi đoạn fillRect xóa toàn bộ khu vực vốn gây nhấp nháy:
+  // tft.fillRect(x - r - 5, y - r - 5, r*2 + 10, r + 40, COLOR_BG);
+  
+  for(int a = angleStart; a <= angleEnd; a+=3) {
+     float rad = a * DEG_TO_RAD;
+     int x0 = x + cos(rad) * r;
+     int y0 = y + sin(rad) * r;
+     tft.fillCircle(x0, y0, thickness/2, 0x18E3); // Dark arc bg
+  }
+  
+  float pct = (value - minVal) / (maxVal - minVal);
+  if(pct < 0) pct = 0;
+  if(pct > 1) pct = 1;
+  int valAngle = 180 + pct * 180;
+  
+  for(int a = angleStart; a <= valAngle; a+=3) {
+     float rad = a * DEG_TO_RAD;
+     int x0 = x + cos(rad) * r;
+     int y0 = y + sin(rad) * r;
+     tft.fillCircle(x0, y0, thickness/2, color);
+  }
+  
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(color, COLOR_BG);
+  tft.drawString(label, x, y - r/2 + 2, 2);
+  
+  tft.setTextColor(TFT_WHITE, COLOR_BG);
+  // Khai báo text_padding để số mới khi in tự động bôi đen đè lên số cũ KHÔNG HỀ NHẤP NHÁY
+  tft.setTextPadding(60); 
+  tft.drawString(valueStr, x, y + 15, 2);
+  tft.setTextPadding(0); // Reset padding
+}
+
+void drawToggle(int x, int y, bool state) {
+  tft.fillRoundRect(x, y, 30, 14, 7, 0x3186); // Dark blue toggle bg
+  if(state) {
+     tft.fillCircle(x + 23, y + 7, 5, TFT_WHITE);
+  } else {
+     tft.fillCircle(x + 7, y + 7, 5, TFT_WHITE);
+  }
+}
+
+// --- NETWORK ---
+void setup_wifi() {
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(TFT_WHITE, COLOR_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString("Connecting Wi-Fi...", 120, 140, 4);
+
+  WiFiManager wifiManager;
+  // Uncomment dòng dưới nếu muốn thiết bị tự xóa mật khẩu cũ mỗi lần khởi động (để test portal)
+  // wifiManager.resetSettings();
+
+  // Báo UI đang trong chế độ AP chờ cài mạng
+  wifiManager.setAPCallback([](WiFiManager *myWiFiManager) {
+    tft.fillScreen(COLOR_BG);
+    tft.setTextColor(TFT_WHITE, COLOR_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("WI-FI SETUP", 120, 60, 4);
+    
+    tft.setTextColor(NEON_GREEN, COLOR_BG);
+    tft.drawString("1. Connect to Phone Wi-Fi:", 120, 110, 2);
+    tft.setTextColor(TFT_CYAN, COLOR_BG);
+    tft.drawString("DongHoESP_Setup", 120, 140, 4);
+    
+    tft.setTextColor(TFT_WHITE, COLOR_BG);
+    tft.drawString("2. Open Web Browser:", 120, 190, 2);
+    tft.setTextColor(NEON_YELLOW, COLOR_BG);
+    tft.drawString("192.168.4.1", 120, 220, 4);
+    
+    tft.setTextColor(COLOR_GREY, COLOR_BG);
+    tft.drawString("Wait 2 mins or Restart!", 120, 280, 2);
+  });
+
+  // Khi người dùng bấm nút SAVE trên điện thoại -> Thoát chế độ Portal và RESET mạch
+  wifiManager.setSaveConfigCallback([]() {
+    Serial.println("WiFi saved by user! Restarting...");
+    tft.fillScreen(COLOR_BG);
+    tft.setTextColor(NEON_GREEN, COLOR_BG);
+    tft.drawString("Wi-Fi Saved!", 120, 140, 4);
+    tft.setTextColor(TFT_WHITE, COLOR_BG);
+    tft.drawString("Restarting clock...", 120, 180, 2);
+    delay(2000); // Chờ 2s để hiện UI thông báo
+    ESP.restart(); // Mạnh tay reset lại thiết bị nguyên bản cho chắc chắn gắn Wi-Fi
+  });
+
+  // Khóa 3 phút. Quá 3 chờ thao tác trên đt sẽ thoát Portal, rớt và tự reset để dò lại.
+  wifiManager.setTimeout(180); 
+
+  if (!wifiManager.autoConnect("DongHoESP_Setup")) {
+    Serial.println("Failed to connect and hit timeout");
+    delay(3000);
+    ESP.restart();
+    delay(5000);
+  }
+
+  // Chạy tới đây nghĩa là đã kết nối Wi-Fi thành công (Trường hợp có Wi-Fi nhớ sẵn)
+  tft.fillScreen(COLOR_BG);
+  tft.setTextColor(NEON_GREEN, COLOR_BG);
+  tft.drawString("Wi-Fi Connected!", 120, 160, 4);
+  
+  // Hiển thị IP Mạch đang xài nội bộ ra cho vui vẻ
+  tft.setTextColor(TFT_WHITE, COLOR_BG);
+  tft.drawString(WiFi.localIP().toString(), 120, 200, 2);
+  delay(1500);
+}
+
+// ... Mã phía dưới ... 
+void fetchWeather() {
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("Fetching weather for " + locConfig.city + "...");
+    
+    // Tạo URL Động từ Tọa độ
+    String weatherURL = "https://api.open-meteo.com/v1/forecast?latitude=" + String(locConfig.lat, 4) + "&longitude=" + String(locConfig.lon, 4) + "&daily=weather_code,temperature_2m_max,temperature_2m_min&current=temperature_2m,weather_code,is_day&timezone=auto&forecast_days=3";
+    
+    std::unique_ptr<BearSSL::WiFiClientSecure>client(new BearSSL::WiFiClientSecure);
+    client->setInsecure();
+    HTTPClient http;
+    // Increased timeout
+    http.setTimeout(10000);
+
+    if (http.begin(*client, weatherURL)) {
+      int httpCode = http.GET();
+      Serial.print("HTTP Code: "); Serial.println(httpCode);
+
+      if (httpCode > 0) {
+        if (httpCode == HTTP_CODE_OK) {
+           // Reverted to getString for stability
+           String payload = http.getString();
+           Serial.println("Payload received"); // Debug
+           
+           JsonDocument filter;
+           filter["current"]["temperature_2m"] = true;
+           filter["current"]["weather_code"] = true;
+           filter["current"]["is_day"] = true;
+           filter["daily"]["weather_code"] = true;
+           filter["daily"]["temperature_2m_max"] = true;
+           filter["daily"]["temperature_2m_min"] = true;
+
+           JsonDocument doc;
+           DeserializationError error = deserializeJson(doc, payload, DeserializationOption::Filter(filter));
+           
+           if (!error) {
+             currentTemp = doc["current"]["temperature_2m"];
+             currentCode = doc["current"]["weather_code"];
+             isDay = doc["current"]["is_day"];
+             
+             // Check if daily exists
+             if (doc.containsKey("daily")) {
+                // todayMoonPhase calculated locally now
+
+                for(int i=0; i<3; i++) {
+                   dailyCode[i] = doc["daily"]["weather_code"][i];
+                   dailyTempMax[i] = doc["daily"]["temperature_2m_max"][i];
+                   dailyTempMin[i] = doc["daily"]["temperature_2m_min"][i];
+                }
+                weatherLoaded = true;
+                Serial.println("Weather updated successfully!");
+             } else {
+                Serial.println("Error: 'daily' key missing in JSON");
+             }
+           } else {
+             Serial.print("JSON Deserialize failed: ");
+             Serial.println(error.c_str());
+             Serial.println(payload); // Print payload to debug
+           }
+        }
+      } else {
+         Serial.printf("HTTP GET failed, error: %s\n", http.errorToString(httpCode).c_str());
+      }
+      http.end();
+    } else {
+      Serial.println("Unable to connect to server");
+    }
+  } else {
+    Serial.println("WiFi not connected!");
+  }
+}
+
+// --- UI SECTIONS ---
+
+// 1. TOP: 3-Day Forecast (3 Columns) - Match Image
+void drawForecastTop() {
+  int yBase = 5;
+  int w = 80;
+
+  tft.fillRect(0, 0, 240, 75, COLOR_BG);
+
+  for(int i=0; i<3; i++) {
+     int xCenter = i * w + w/2; 
+     
+     time_t now = timeClient.getEpochTime();
+     time_t future = now + (i * 86400); 
+     struct tm * ti = localtime(&future);
+     
+     String dayStr = "";
+     switch(ti->tm_wday) {
+       case 0: dayStr = "SUN"; break; case 1: dayStr = "MON"; break;
+       case 2: dayStr = "TUE"; break; case 3: dayStr = "WED"; break;
+       case 4: dayStr = "THU"; break; case 5: dayStr = "FRI"; break;
+       case 6: dayStr = "SAT"; break;
+     }
+
+     tft.setTextDatum(TC_DATUM);
+     tft.setTextColor(TFT_WHITE, COLOR_BG);
+     tft.drawString(dayStr, xCenter, yBase, 2); 
+     
+     // Kéo Icon xuống một tí để không đè vào Ngày (yBase + 28)
+     drawWeatherIcon(xCenter - 7, yBase + 28, dailyCode[i], false, true);
+     
+     // Kéo Nhiệt độ xuống thấp hơn (yBase + 52)
+     String tempStr = String(dailyTempMax[i]) + "|" + String(dailyTempMin[i]);
+     tft.drawString(tempStr, xCenter, yBase + 52, 2); 
+  }
+  tft.drawFastHLine(0, 75, 240, 0x39C7); // Grey line
+}
+
+// 2. MIDDLE: Date, City & Moon
+void drawMiddleInfo() {
+  tft.fillRect(0, 80, 240, 25, COLOR_BG); 
+  
+  time_t rawtime = timeClient.getEpochTime();
+  struct tm * ti = localtime(&rawtime);
+  
+  String dayStr = "";
+  switch(ti->tm_wday) {
+   case 0: dayStr = "SUN"; break; case 1: dayStr = "MON"; break;
+   case 2: dayStr = "TUE"; break; case 3: dayStr = "WED"; break;
+   case 4: dayStr = "THU"; break; case 5: dayStr = "FRI"; break;
+   case 6: dayStr = "SAT"; break;
+  }
+  
+  // Format dd/mm/yyyy
+  char dateNumBuf[20];
+  sprintf(dateNumBuf, "%02d/%02d/%04d", ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
+  
+  String dateStr = dayStr + ", " + String(dateNumBuf);
+  
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(0x07E0, COLOR_BG); // Green
+  
+  // Hạ phần ngày tháng xuống 1 tí (từ 82 xuống 90) để xa phần Dự báo
+  tft.drawString(dateStr, 15, 90, 2); 
+  
+  todayMoonPhase = calculateMoonPhase(rawtime); 
+  drawMoonPhase(210, 105, todayMoonPhase, false); // Vị trí mặt trăng
+  // Bỏ số 26 (currentTemp) dưới mặt trăng đi
+  
+  // Lịch Âm (Vietnamese Lunar Date)
+  lunarInfo.convertSolar2Lunar(ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
+  int l_dd = (int)lunarInfo.get_lunar_dd();
+  int l_mm = (int)lunarInfo.get_lunar_mm();
+  
+  char lunarBuf[20];
+  sprintf(lunarBuf, "%d/%d AL", l_dd, l_mm); 
+  String lunarStr = String(lunarBuf);
+  
+  tft.setTextDatum(TR_DATUM); // Canh lề phải để chữ không bị tràn màn hình
+  tft.setTextColor(TFT_WHITE, COLOR_BG); // Màu trắng
+  tft.drawString(lunarStr, 238, 125, 2); // Sát lề hơn một tí (X=238)
+
+  // City Name & Current Temperature
+  tft.fillRect(0, 180, 240, 25, COLOR_BG); // Clear không gian
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(TFT_WHITE, COLOR_BG);
+  
+  // Normalize and calculate Width
+  String cityStr = locConfig.city;
+  cityStr.toUpperCase();
+  int cityWidth = tft.textWidth(cityStr, 2);
+  tft.drawString(cityStr, 15, 180, 2); 
+  
+  // Icon Nhiệt kế và Nhiệt độ nằm CÙNG HÀNG với tên thành phố, dịch qua trái sát Thành Phố
+  int thermoX = 15 + cityWidth + 10;
+  drawIconThermometer(thermoX, 186, 0, 0x921F); // (cùng dòng)
+  tft.setTextColor(TFT_WHITE, COLOR_BG);
+  tft.drawString(String(currentTemp) + "C", thermoX + 10, 180, 2); // (Cùng dòng)
+
+}
+
+void updateClock() {
+  timeClient.update();
+  int h = timeClient.getHours();
+  int m = timeClient.getMinutes();
+  
+  bool isPM = (h >= 12);
+  int displayH = h % 12;
+  if (displayH == 0) displayH = 12;
+  
+  char timeBuf[10];
+  sprintf(timeBuf, "%02d:%02d", displayH, m);
+  String tStr = String(timeBuf); // Display string (12-hour)
+  
+  char alarmTimeBuf[10];
+  sprintf(alarmTimeBuf, "%02d:%02d", h, m);
+  String alarmCheckTimeStr = String(alarmTimeBuf); // Logic string (24-hour)
+  
+  if(tStr != lastTimeStr) {
+      char dateBuf[12];
+      time_t rawtime = timeClient.getEpochTime();
+      struct tm * ti = localtime(&rawtime);
+      sprintf(dateBuf, "%04d-%02d-%02d", ti->tm_year + 1900, ti->tm_mon + 1, ti->tm_mday);
+      String currentDateStr = String(dateBuf);
+      
+      if (!isAlarmRinging && !needScreenRefresh) {
+          // Dời vùng xóa width chỉ còn 180px để không chém vào Lịch Âm nằm bên phải màn hình
+          tft.fillRect(0, 115, 180, 65, COLOR_BG); 
+          
+          tft.setTextDatum(TL_DATUM);
+          tft.setTextColor(0xFFE0, COLOR_BG); // Yellow
+          tft.setTextSize(1);
+          tft.drawString(tStr, 15, 120, 7); // Giờ ở tọa độ cũ
+          
+          // AM / PM chuyển xuống dưới giờ, nằm ở cạnh phải của giờ thẳng chân
+          tft.setTextDatum(BL_DATUM); // Căn Canh Đáy (Bottom-Left)
+          tft.setTextColor(0xFDA0, COLOR_BG); // Dimmer yellow
+          tft.drawString(isPM ? "PM" : "AM", 162, 168, 2); // (X=162, Y=168 tức lùi xuống 5px báo đáy chữ)
+      }
+      
+      // KIỂM TRA BÁO THỨC ĐA LUỒNG
+      for(int i=0; i<alarmCount; i++) {
+          // Use alarmCheckTimeStr for 24-hour logic matching!
+          if (alarmsList[i].enabled && alarmCheckTimeStr == alarmsList[i].time && currentDateStr == alarmsList[i].date && alarmCheckTimeStr != lastTriggeredMinute) {
+              if (!isAlarmRinging) {
+                  isAlarmRinging = true;
+                  lastTriggeredMinute = alarmCheckTimeStr; // Chống lặp trong cùng 1 phút
+                  
+                  alarmStartTime = millis();
+                  alarmStopTimeout = millis() + 60000; // Đổ chuông tối đa 1 phút
+                  ringingAlarmNote = alarmsList[i].note;
+                  ringingAlarmSound = alarmsList[i].sound;
+                  Serial.println("ALARM TRIGGERED: " + ringingAlarmNote);
+                  
+                  // HIỂN THỊ NOTE TOÀN MÀN HÌNH BẰNG MÀU ĐEN (NỀN TỐI)
+                  tft.fillScreen(COLOR_BG);
+                  tft.setTextDatum(MC_DATUM); // Middle Center
+                  tft.setTextColor(TFT_WHITE, COLOR_BG);
+                  if (ringingAlarmNote.length() > 0) {
+                      if (ringingAlarmNote.length() > 10) {
+                          // Tự động xuống dòng nếu Note quá dài (max 20)
+                          int splitIdx = ringingAlarmNote.lastIndexOf(' ', 12);
+                          if (splitIdx == -1) splitIdx = 10; // Cắt cứng nếu không có khoảng trắng
+                          
+                          String line1 = ringingAlarmNote.substring(0, splitIdx);
+                          String line2 = ringingAlarmNote.substring(splitIdx);
+                          line2.trim(); // Cắt space dư
+                          
+                          tft.drawString(line1, 120, 85, 4); // Chữ to giữa màn hình dòng 1
+                          tft.drawString(line2, 120, 115, 4); // Chữ to giữa màn hình dòng 2
+                      } else {
+                          tft.drawString(ringingAlarmNote, 120, 100, 4); // Chữ to giữa màn hình
+                      }
+                  } else {
+                      tft.drawString("ALARM!", 120, 100, 4); // Chữ to giữa màn hình
+                  }
+                  tft.drawString("Press button to dismiss", 120, 200, 2); 
+              }
+          }
+      }
+
+      lastTimeStr = tStr;
+      
+      if (h == 0 && m == 0) drawMiddleInfo(); // Update date at midnight
+  }
+}
+
+// 3. BOTTOM: Gauges - MAX SIZE
+void updateGauges() {
+  float t = dht.readTemperature();
+  float h = dht.readHumidity();
+  
+  // -- Debug Cảm biến DHT --
+  Serial.print("DHT Debug - T: ");
+  Serial.print(t);
+  Serial.print("°C, H: ");
+  Serial.print(h);
+  Serial.println("%");
+  
+  if(isnan(t)) {
+      Serial.println("DHT Read Failed! Lỗi đọc cảm biến (Kiểm tra dây)");
+      return;
+  }
+  
+  // Only redraw if values changed significantly
+  if (abs(t - lastRenderedTemp) < 0.1 && abs(h - lastRenderedHum) < 1.0) {
+      return; 
+  }
+  
+  int r = 28;  // Tăng kích thước vòng cung (từ 24 lên 28)
+  int yCenter = 265; // Đẩy toàn bộ cấu trúc xuống dưới thấp hơn (từ 240 lên 265)
+  
+  char tBuf[10]; sprintf(tBuf, "%.2fC", t);
+  char hBuf[10];  sprintf(hBuf, "%.2f%%", h);
+  
+  // Tính toán % sóng Wi-Fi từ RSSI (dBm)
+  int rssi = WiFi.RSSI(); 
+  int wifiPct = 0;
+  if(rssi <= -100) wifiPct = 0;
+  else if(rssi >= -50) wifiPct = 100;
+  else wifiPct = 2 * (rssi + 100); 
+  
+  char wBuf[10]; sprintf(wBuf, "%d%%", wifiPct); 
+  
+  drawHalfGauge(45, yCenter, r, t, 0, 50, 0x921F, "T", String(tBuf)); // Purple
+  drawHalfGauge(120, yCenter, r, h, 0, 100, 0x041F, "H", String(hBuf)); // Blue
+  drawHalfGauge(195, yCenter, r, wifiPct, 0, 100, 0xCE40, "W", String(wBuf)); // Olive
+  
+  lastRenderedTemp = t;
+  lastRenderedHum = h;
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  // Khởi tạo LittleFS để lưu Báo Thức
+  if(!LittleFS.begin()) {
+    Serial.println("An Error has occurred while mounting LittleFS");
+  } else {
+    loadLocationConfig();
+    loadAlarmConfig();
+  }
+
+  // Cấu hình chân Buzzer
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW); // Tắt còi
+  pinMode(SNOOZE_BTN_PIN, INPUT_PULLUP); // Nút chuyển trạng thái chuông
+
+  // Manual Reset
+  pinMode(5, OUTPUT); 
+  digitalWrite(5, HIGH); delay(50);
+  digitalWrite(5, LOW);  delay(100);
+  digitalWrite(5, HIGH); delay(100);
+  
+  tft.init();
+  tft.setRotation(2); // 180
+  tft.fillScreen(COLOR_BG);
+  
+  dht.begin();
+  setup_wifi();
+  timeClient.begin();
+  
+  // Khai báo nút FLASH
+  pinMode(SNOOZE_BTN_PIN, INPUT_PULLUP);
+  
+  // Wait for NTP Sync
+  tft.drawString("Syncing Time...", 120, 180, 4);
+  Serial.print("Syncing Time");
+  int retry = 0;
+  while(!timeClient.update() && retry < 20) {
+      timeClient.forceUpdate();
+      delay(500);
+      Serial.print(".");
+      retry++;
+  }
+  Serial.println(" OK");
+  fetchWeather();
+  
+  tft.fillScreen(COLOR_BG);
+  drawForecastTop();
+  drawMiddleInfo();
+  
+  // Static Divider nằm dưới hoàn toàn biểu tượng
+  tft.drawFastHLine(0, 220, 240, 0x39C7); // Grey Divider dời lại xuống 220
+  
+  // Fill Rect để clear khu vực Gauge 1 LẦN DUY NHẤT LÚC KHỞI ĐỘNG CHỨNG MINH BACKGROUND MỚI
+  tft.fillRect(0, 221, 240, 99, COLOR_BG);
+  
+  // Khởi động Web Server
+  server.on("/", HTTP_GET, [](){
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.on("/api/alarms", HTTP_GET, [](){
+      JsonDocument doc;
+      doc.to<JsonArray>(); // Ép buộc biến rỗng thành mảng `[]` thay vì `null`
+      for(int i=0; i<alarmCount; i++) {
+          JsonObject obj = doc.add<JsonObject>();
+          obj["time"] = alarmsList[i].time;
+          obj["date"] = alarmsList[i].date;
+          obj["note"] = alarmsList[i].note;
+          obj["enabled"] = alarmsList[i].enabled;
+          obj["sound"] = alarmsList[i].sound;
+      }
+      String out;
+      serializeJson(doc, out);
+      server.send(200, "application/json", out);
+  });
+
+  server.on("/api/alarms", HTTP_POST, [](){
+      if (server.hasArg("plain")) {
+          JsonDocument doc;
+          DeserializationError err = deserializeJson(doc, server.arg("plain"));
+          if (!err) {
+              alarmCount = doc.size();
+              if (alarmCount > MAX_ALARMS) alarmCount = MAX_ALARMS;
+              
+              for (int i=0; i<alarmCount; i++) {
+                  alarmsList[i].time = doc[i]["time"] | "00:00";
+                  alarmsList[i].date = doc[i]["date"] | "2024-01-01";
+                  alarmsList[i].note = doc[i]["note"] | "";
+                  alarmsList[i].enabled = doc[i]["enabled"] | false;
+                  alarmsList[i].sound = doc[i]["sound"] | true;
+              }
+              saveAlarmConfig();
+              
+              // Bật tiếng bíp xác nhận
+              confirmationBeepPending = true;
+              confirmationBeepEndTime = millis() + 500; // 500ms bít
+              
+              server.send(200, "text/plain", "OK");
+              return;
+          }
+      }
+      server.send(400, "text/plain", "Bad Request");
+  });
+
+  server.on("/api/location", HTTP_GET, [](){
+      JsonDocument doc;
+      doc["city"] = locConfig.city;
+      doc["lat"] = locConfig.lat;
+      doc["lon"] = locConfig.lon;
+      String out;
+      serializeJson(doc, out);
+      server.send(200, "application/json", out);
+  });
+
+  server.on("/api/location", HTTP_POST, [](){
+      if (server.hasArg("plain")) {
+          JsonDocument doc;
+          DeserializationError err = deserializeJson(doc, server.arg("plain"));
+          if (!err) {
+              locConfig.city = doc["city"] | "HO CHI MINH";
+              locConfig.lat = doc["lat"] | 10.82;
+              locConfig.lon = doc["lon"] | 106.63;
+              saveLocationConfig();
+              
+              // Cập nhật lại thời tiết và màn hình
+              fetchWeather();
+              needScreenRefresh = true;
+              
+              // Bật tiếng bíp xác nhận
+              confirmationBeepPending = true;
+              confirmationBeepEndTime = millis() + 500;
+              
+              server.send(200, "text/plain", "OK");
+              return;
+          }
+      }
+      server.send(400, "text/plain", "Bad Request");
+  });
+
+  server.on("/stop_alarm", HTTP_GET, [](){
+    if (isAlarmRinging) needScreenRefresh = true;
+    isAlarmRinging = false;
+    digitalWrite(BUZZER_PIN, LOW);
+    
+    server.sendHeader("Location", "/", true);
+    server.send(302, "text/plain", "");
+  });
+
+  server.begin();
+  Serial.println("Web Server Started");
+
+  updateClock(); // Initial draw
+  updateGauges();
+}
+
+void loop() {
+  server.handleClient(); // Xử lý các request tới web UI
+  
+  unsigned long now = millis();
+  // Xử lý nút nhấn MỘT NÚT DUY NHẤT (D3 / FLASH):
+  // - Nhấn nhả nhanh: Tắt chuông báo thức
+  // - Nhấn giữ 3 giây: Đặt lại Wi-Fi
+  static unsigned long btnPressTime = 0;
+  static bool btnIsPressed = false;
+  static bool longPressHandled = false;
+  
+  if (digitalRead(SNOOZE_BTN_PIN) == LOW) {
+      if (!btnIsPressed) {
+          btnIsPressed = true;
+          btnPressTime = millis();
+          longPressHandled = false;
+      } else {
+          // Đang nhấn giữ, kiểm tra xem đã qua 3 giây chưa
+          if (!longPressHandled && (millis() - btnPressTime > 3000)) {
+              longPressHandled = true;
+              Serial.println("Long press detected: Resetting WiFi...");
+              tft.fillScreen(COLOR_BG);
+              tft.setTextColor(TFT_WHITE, COLOR_BG);
+              tft.setTextDatum(MC_DATUM);
+              tft.drawString("RESETTING WI-FI...", 120, 160, 4);
+              digitalWrite(BUZZER_PIN, HIGH); // Kêu dài 1 giây báo hiệu đã reset
+              delay(1000);
+              digitalWrite(BUZZER_PIN, LOW);
+              WiFiManager wifiManager;
+              wifiManager.resetSettings();
+              ESP.restart(); 
+          }
+      }
+  } else {
+      if (btnIsPressed) {
+          btnIsPressed = false;
+          // Phát hiện người dùng đã nhả ngón tay
+          unsigned long pressDuration = millis() - btnPressTime;
+          if (!longPressHandled && pressDuration > 50 && pressDuration < 3000) {
+              // Đây là một cú click ngắn hợp lệ (chống dội > 50ms và không phải nhấn giữ)
+              if (isAlarmRinging) {
+                  Serial.println("Short click detected: Snoozing alarm!");
+                  isAlarmRinging = false;
+                  digitalWrite(BUZZER_PIN, LOW);
+                  needScreenRefresh = true;
+              }
+          }
+      }
+  }
+
+  if (now - lastTimeUpdate > 1000 && !isAlarmRinging) {
+    updateClock();
+    lastTimeUpdate = now;
+  }
+
+  if (now - lastSensorUpdate > 3000 && !isAlarmRinging) {
+    updateGauges();
+    lastSensorUpdate = now;
+  }
+  
+  if (now - lastWeatherUpdate > 30 * 60 * 1000 && !isAlarmRinging) {
+     fetchWeather();
+     drawForecastTop();
+     drawMiddleInfo();
+     lastWeatherUpdate = now;
+  }
+  
+  // Xác nhận lưu tiếng Beep
+  if (confirmationBeepPending) {
+      if (now < confirmationBeepEndTime) {
+          digitalWrite(BUZZER_PIN, HIGH);
+      } else {
+          digitalWrite(BUZZER_PIN, LOW);
+          confirmationBeepPending = false;
+      }
+  }
+  // Xử lý còi báo động non-blocking (Kêu nhịp điệu từ chậm đến siêu nhanh)
+  else if (isAlarmRinging) {
+      if (now > alarmStopTimeout) {
+          isAlarmRinging = false;
+          digitalWrite(BUZZER_PIN, LOW); // Hết giờ tự tắt
+          needScreenRefresh = true;
+      } else {
+          if (ringingAlarmSound) {
+              unsigned long elapsed = now - alarmStartTime;
+              unsigned long interval = 600; // Mặc định chậm 600ms
+              if (elapsed > 45000) interval = 100; // 15 giây cuối cực nhanh
+              else if (elapsed > 30000) interval = 200; // Nhanh dần
+              else if (elapsed > 15000) interval = 400; // Hơi nhanh
+              
+              if (now - lastBuzzerToggle > interval) {
+                  buzzerState = !buzzerState;
+                  digitalWrite(BUZZER_PIN, buzzerState ? HIGH : LOW);
+                  lastBuzzerToggle = now;
+              }
+          } else {
+              digitalWrite(BUZZER_PIN, LOW); // Silent alarm mode
+          }
+      }
+  } else {
+      digitalWrite(BUZZER_PIN, LOW); // Đảm bảo còi tắt
+  }
+  
+  if (needScreenRefresh) {
+      needScreenRefresh = false;
+      tft.fillScreen(COLOR_BG);
+      tft.drawFastHLine(0, 220, 240, 0x39C7); // Grey Divider
+      tft.fillRect(0, 221, 240, 99, COLOR_BG);
+      
+      // Khởi chạy lại MỌI THỨ
+      lastTimeStr = ""; // Xóa cache giờ để ép vẽ lại
+      lastRenderedTemp = -999; // Xóa cache nhiệt độ 
+      lastRenderedHum = -999;
+      lastTimeUpdate = 0;
+      
+      updateClock();
+      drawForecastTop();
+      drawMiddleInfo();
+      updateGauges();
+  }
+}
