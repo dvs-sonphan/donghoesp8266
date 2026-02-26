@@ -865,18 +865,32 @@ void updateGauges() {
   char tBuf[10]; sprintf(tBuf, "%.2fC", t);
   char hBuf[10];  sprintf(hBuf, "%.2f%%", h);
   
-  // Tính toán % sóng Wi-Fi từ RSSI (dBm)
-  int rssi = WiFi.RSSI(); 
-  int wifiPct = 0;
-  if(rssi <= -100) wifiPct = 0;
-  else if(rssi >= -50) wifiPct = 100;
-  else wifiPct = 2 * (rssi + 100); 
+  // --- Tính toán % PIN thay cho % sóng Wi-Fi từ A0 ---
+  int rawADC = analogRead(A0);
   
-  char wBuf[10]; sprintf(wBuf, "%d%%", wifiPct); 
+  // Hiệu chuẩn: Đo thực tế 4.2V tại pin, và 3.177V tại chân A0 sau trở 100k. 
+  // Hệ số 4.36 sẽ tính ra chuẩn 4.2V khi ADC đạt ngưỡng ~985 (3.177V / 3.3V * 1023)
+  float voltage = rawADC * (4.36 / 1023.0); 
+  
+  int batPct = 0;
+  if(voltage >= 4.2) batPct = 100;
+  else if(voltage <= 3.2) batPct = 0;
+  else batPct = (voltage - 3.2) * 100.0 / (4.2 - 3.2);
+
+  // Giới hạn hiển thị 0-100%
+  if(batPct > 100) batPct = 100;
+  if(batPct < 0) batPct = 0;
+
+  char bBuf[10]; sprintf(bBuf, "%d%%", batPct); 
   
   drawHalfGauge(45, yCenter, r, t, 0, 50, 0x921F, "T", String(tBuf)); // Purple
   drawHalfGauge(120, yCenter, r, h, 0, 100, 0x041F, "H", String(hBuf)); // Blue
-  drawHalfGauge(195, yCenter, r, wifiPct, 0, 100, 0xCE40, "W", String(wBuf)); // Olive
+  drawHalfGauge(195, yCenter, r, batPct, 0, 100, NEON_GREEN, "B", String(bBuf)); // Green (Pin)
+  
+  // In Debug pin
+  Serial.print("Battery - ADC: "); Serial.print(rawADC);
+  Serial.print(" | Volt: "); Serial.print(voltage);
+  Serial.print("V | "); Serial.print(batPct); Serial.println("%");
   
   lastRenderedTemp = t;
   lastRenderedHum = h;
@@ -884,6 +898,9 @@ void updateGauges() {
 
 void setup() {
   Serial.begin(115200);
+
+  // Kích hoạt Software & Hardware Watchdog (Tối đa 1.5 - 3.2s)
+  ESP.wdtEnable(WDTO_8S); 
 
   // Khởi tạo LittleFS để lưu Báo Thức
   if(!LittleFS.begin()) {
@@ -1039,9 +1056,42 @@ void setup() {
 }
 
 void loop() {
+  // Reset Watchdog Timer để bo mạch không bị restart khi code đứng im
+  ESP.wdtFeed(); 
+
   server.handleClient(); // Xử lý các request tới web UI
   
   unsigned long now = millis();
+  
+  // Kiểm tra trạng thái Wi-Fi không chặn (non-blocking status check)
+  static unsigned long lastWifiCheck = 0;
+  static bool wasDisconnected = false;
+  if (now - lastWifiCheck > 2000) {
+      if (WiFi.status() != WL_CONNECTED) {
+          if (!wasDisconnected && !isAlarmRinging) {
+              // Vừa rớt mạng, in thông báo ra đáy màn hình
+              tft.setTextDatum(BC_DATUM); // Cạnh Bottom Center
+              tft.setTextColor(TFT_RED, COLOR_BG);
+              // Nền đen để đè chữ, tránh nhòe
+              tft.setTextPadding(240); 
+              tft.drawString("RECONNECTING WI-FI...", 120, 315, 2);
+              tft.setTextPadding(0);
+              wasDisconnected = true;
+          }
+          // Thử kết nối lại bằng default routine của ESP8266 (thường tự gọi, nhưng ép gọi cũng đc)
+          // Không gọi quá nhiều lần để tránh chặn luồng.
+      } else {
+          if (wasDisconnected) {
+              // Có mạng trở lại, xóa thông báo bằng nền đen
+              tft.fillRect(0, 300, 240, 20, COLOR_BG); 
+              wasDisconnected = false;
+              // Nếu bạn muốn ép update thời tiết ngay lập tức, bật lại dòng này:
+              // lastWeatherUpdate = 0; 
+          }
+      }
+      lastWifiCheck = now;
+  }
+
   // Xử lý nút nhấn MỘT NÚT DUY NHẤT (D3 / FLASH):
   // - Nhấn nhả nhanh: Tắt chuông báo thức
   // - Nhấn giữ 3 giây: Đặt lại Wi-Fi
