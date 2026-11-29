@@ -30,6 +30,8 @@ struct MeWorld {
   bool fanJustOn = false;   // switched on recently and Mè has not reacted yet
   bool hot = false;         // heat index >= 35 °C: Mè prefers lying flat
   bool batteryLow = false;  // sustained low battery: Mè gets sleepy
+  // set by the owner from the web page: Mè keeps this pose (POSE_COUNT = no hold)
+  uint8_t holdPose = POSE_COUNT;
 };
 
 class MeBrain {
@@ -49,6 +51,9 @@ class MeBrain {
   // A watch clip for the fan was played (consumes fanJustOn).
   bool reactedToFan() const { return reactedFan_; }
   void clearFanReaction() { reactedFan_ = false; }
+
+  // Next transition clip on the way to `target` (-1: already there / no path).
+  int stepToward(MePose target);
 
   MePhase phase(const MeWorld& w) const;
   MePose desired(const MeWorld& w) const;

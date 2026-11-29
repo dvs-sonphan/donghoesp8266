@@ -1,5 +1,10 @@
 #include "MePet.h"
 
+#include <ArduinoJson.h>
+
+static const char* const PHASE_NAMES[PH_COUNT] = {"NIGHT",    "WAKEUP", "BREAKFAST", "ACTIVE",  "GROOMREST",
+                                                  "NAP",      "EXPLORE", "DINNER",   "EVENING", "WINDDOWN"};
+
 // ---------------------------------------------------------------- I/O glue
 bool MePet::FsSource::seek(uint32_t p) {
   if (p == pos) return true;
@@ -24,6 +29,7 @@ void MePet::TftSink::beginRect(int x, int y, int w, int h) {
 void MePet::TftSink::row(const uint8_t* idx, int w) {
   for (int i = 0; i < w; i++) line[i] = pal[idx[i]];
   tft->pushPixels(line, w);
+  if (snd) snd->tick(millis());
 }
 
 void MePet::TftSink::endRect() {
@@ -54,6 +60,10 @@ bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
   for (int i = 0; i < 256; i++) pal_[i] = pb[2 * i] | (pb[2 * i + 1] << 8);
   sink_.tft = tft_;
   sink_.pal = pal_;
+  sink_.snd = &snd_;
+  snd_.begin(15);  // D8 buzzer
+  loadSettings();
+  applySettings();
   brain_.begin(seed, POSE_SIT);
   fanOk_ = loadFan(0);
   ok_ = true;
@@ -207,6 +217,8 @@ void MePet::show(uint32_t now) {
 void MePet::hide(uint32_t now) {
   if (clip_ >= 0) endClip(now, false);
   visible_ = false;
+  pendSnd_ = SND_NONE;
+  snd_.stop();
 }
 
 uint32_t MePet::scaled(int ms) const {
@@ -228,6 +240,7 @@ void MePet::startClip(int c, uint32_t now) {
   clip_ = c;
   frameAt_ = now;
   clipT0_ = now;
+  clipSound(c, now);
   frames_ = 0;
   maxFrameUs_ = sumFrameUs_ = 0;
 }
@@ -252,8 +265,24 @@ void MePet::update(uint32_t now) {
   world_.fanOnMe = fanOk_ && fanSpeed_ > 0 && fh_.aim[angle_] >= 102;  // >= 0.4
   if (fanJustOnPending_ && now - fanOnAt_ > 120000) fanJustOnPending_ = false;
   world_.fanJustOn = fanJustOnPending_;
+  if (world_.holdPose < POSE_COUNT && (int32_t)(now - holdUntil_) >= 0) world_.holdPose = POSE_COUNT;
+
+  snd_.tick(now);
+  if (pendSnd_ != SND_NONE && (int32_t)(now - pendAt_) >= 0) {
+    if (!snd_.busy()) snd_.play(pendSnd_, now, pendSnd_ == SND_AAA ? aaaRate() : 0);
+    if (pendLeft_ > 1) {
+      pendLeft_--;
+      pendAt_ = now + pendEvery_;
+    } else {
+      pendSnd_ = SND_NONE;
+    }
+  }
 
   fanTick(now);
+  if (redrawRest_) {  // a clip was interrupted: clean picture of the pose it ended in
+    redrawRest_ = false;
+    drawRest();
+  }
 
   if (clip_ >= 0) {
     if ((int32_t)(now - frameAt_) < 0) return;
@@ -279,6 +308,20 @@ void MePet::update(uint32_t now) {
     }
     return;
   }
+  if (want_ >= 0) {  // owner request: walk to its start pose, then play it
+    int step = brain_.stepToward(ME_CLIPS[want_].start);
+    if (step >= 0) {
+      startClip(step, now);
+    } else {
+      if (ME_CLIPS[want_].start != brain_.pose()) {  // no path (should not happen): jump
+        brain_.begin(brain_.rand32(), ME_CLIPS[want_].start);
+        drawRest();
+      }
+      startClip(want_, now);
+      want_ = -1;
+    }
+    return;
+  }
   if ((int32_t)(now - idleUntil_) < 0) return;
   int c = brain_.next(world_, now);
   if (c >= 0)
@@ -298,12 +341,7 @@ void MePet::command(const String& cmd, uint32_t now) {
     n.trim();
     for (int c = 0; c < ME_CLIP_COUNT; c++) {
       if (n == ME_CLIPS[c].name) {
-        if (clip_ >= 0) endClip(now, false);
-        if (ME_CLIPS[c].start != brain_.pose()) {  // jump to the clip's start pose first
-          brain_.begin(brain_.rand32(), ME_CLIPS[c].start);
-          if (visible_) drawRest();
-        }
-        if (visible_) startClip(c, now);
+        request(c, now);
         return;
       }
     }
@@ -311,13 +349,11 @@ void MePet::command(const String& cmd, uint32_t now) {
   } else if (cmd.startsWith("me fan ")) {
     String a = cmd.substring(7);
     a.trim();
-    forcedSpeed_ = a == "auto" ? -1 : constrain(a.toInt(), 0, 3);
-    setFanSpeed(forcedSpeed_ >= 0 ? forcedSpeed_ : fanCtl_.speed(), now);
+    setFanMode(a == "auto" ? -1 : a.toInt(), now);
   } else if (cmd.startsWith("me model ")) {
     String a = cmd.substring(9);
     a.trim();
-    forcedModel_ = a == "auto" ? -1 : constrain(a.toInt(), 0, ME_FAN_COUNT - 1);
-    setTime(world_.timeValid, world_.minuteOfDay, world_.dayOfYear);
+    setFanModel(a == "auto" ? -1 : a.toInt());
   } else if (cmd == "me stat") {
     Serial.printf("[me] pose %s phase %d time %s %02u:%02u day %u | fan %s speed %u angle %u onMe %d side %c | "
                   "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us\n",
@@ -327,7 +363,232 @@ void MePet::command(const String& cmd, uint32_t now) {
                   fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f, ESP.getFreeHeap(), (unsigned long)fanDraws_,
                   (unsigned long)(fanDraws_ ? fanSumUs_ / fanDraws_ : 0), (unsigned long)fanMaxUs_);
     fanDraws_ = fanSumUs_ = fanMaxUs_ = 0;
+  } else if (cmd.startsWith("me act ")) {
+    String a = cmd.substring(7);
+    a.trim();
+    if (!act(a.c_str(), now)) Serial.println(F("[me] acts: call pet feed play sleep wake free"));
+  } else if (cmd.startsWith("me snd ")) {
+    String a = cmd.substring(7);
+    a.trim();
+    if (!playSound(a.c_str(), now)) Serial.println(F("[me] sounds: meow mew trill purr yawn nom sneeze surprise aaa"));
   } else {
-    Serial.println(F("[me] commands: me play <clip> | me fan <0-3|auto> | me model <0-3|auto> | me stat"));
+    Serial.println(F("[me] commands: me play <clip> | me act <a> | me snd <s> | me fan <0-3|auto> | "
+                     "me model <0-3|auto> | me stat"));
   }
+}
+
+// ---------------------------------------------------------------- owner control
+int MePet::clipIndex(const char* name) {
+  for (int c = 0; c < ME_CLIP_COUNT; c++)
+    if (strcmp(name, ME_CLIPS[c].name) == 0) return c;
+  return -1;
+}
+
+bool MePet::request(int clip, uint32_t now, uint8_t holdPose, uint32_t holdMs) {
+  if (!ok_ || clip < 0 || clip >= ME_CLIP_COUNT) return false;
+  if (clip_ >= 0) {  // interrupt: the clip's end pose is drawn cleanly on the next update
+    endClip(now, false);
+    redrawRest_ = true;
+  }
+  pendSnd_ = SND_NONE;
+  want_ = clip;
+  idleUntil_ = now;
+  world_.holdPose = holdPose;
+  holdUntil_ = now + holdMs;
+  return true;
+}
+
+bool MePet::act(const char* a, uint32_t now) {
+  struct Act {
+    const char* name;
+    const char* clip;
+    uint8_t hold;
+    uint32_t holdMs;
+    MeSnd snd;
+  };
+  static const Act ACTS[] = {
+      {"call", "sit_lookup", POSE_SIT, 120000, SND_TRILL},  {"pet", "sit_slowblink", POSE_SIT, 120000, SND_PURR},
+      {"feed", "sit_eat", POSE_SIT, 120000, SND_MEOW},      {"play", "sit_play", POSE_SIT, 120000, SND_MEW},
+      {"sleep", "curl_breathe", POSE_CURL, 1200000, SND_YAWN}, {"wake", "sit_stretch", POSE_SIT, 120000, SND_MEW},
+  };
+  if (strcmp(a, "free") == 0) {  // back to her own routine
+    world_.holdPose = POSE_COUNT;
+    return true;
+  }
+  for (const Act& x : ACTS) {
+    if (strcmp(a, x.name) != 0) continue;
+    if (!request(clipIndex(x.clip), now, x.hold, x.holdMs)) return false;
+    if (cfg_.sound) snd_.play(x.snd, now);  // she answers right away (sound off = silent)
+    Serial.printf("[me] act %s\n", a);
+    return true;
+  }
+  return false;
+}
+
+void MePet::setFanMode(int speed, uint32_t now) {
+  forcedSpeed_ = speed < 0 ? -1 : constrain(speed, 0, 3);
+  setFanSpeed(forcedSpeed_ >= 0 ? forcedSpeed_ : fanCtl_.speed(), now);
+}
+
+void MePet::setFanModel(int model) {
+  forcedModel_ = model < 0 ? -1 : constrain(model, 0, ME_FAN_COUNT - 1);
+  setTime(world_.timeValid, world_.minuteOfDay, world_.dayOfYear);
+}
+
+bool MePet::playSound(const char* name, uint32_t now) {
+  for (int i = 1; i < SND_COUNT; i++) {
+    if (strcmp(name, ME_SND_NAMES[i]) == 0) {
+      snd_.play((MeSnd)i, now, i == SND_AAA ? aaaRate() : 0);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MePet::quiet() const {
+  if (!world_.timeValid) return false;
+  uint16_t m = world_.minuteOfDay, a = cfg_.quietFrom, b = cfg_.quietTo;
+  return a <= b ? (m >= a && m < b) : (m >= a || m < b);
+}
+
+// Sounds that belong to clips: natural ones (yawn, eating, sneeze, "aaa") always; chatty
+// mews/meows by chance and at most once every 3 minutes. Never in quiet hours or with sound off.
+void MePet::clipSound(int c, uint32_t now) {
+  struct Cue {
+    const char* prefix;
+    MeSnd snd;
+    uint16_t delayMs, everyMs;
+    uint8_t count, chance;  // chance in %, 0 = always
+  };
+  static const Cue CUES[] = {
+      {"sit_yawn", SND_YAWN, 400, 0, 1, 0},          {"loaf_yawn", SND_YAWN, 400, 0, 1, 0},
+      {"sit_eat", SND_NOM, 700, 1800, 3, 0},         {"sit_sneeze", SND_SNEEZE, 900, 0, 1, 0},
+      {"sit_surprise", SND_SURPRISE, 50, 0, 1, 0},   {"sit_fan_aaa", SND_AAA, 700, 0, 1, 0},
+      {"sit_fan_watch", SND_MEW, 400, 0, 1, 60},     {"sit_lookup", SND_MEOW, 1200, 0, 1, 35},
+      {"sit_tilt", SND_MEW, 600, 0, 1, 25},          {"sit_slowblink", SND_PURR, 200, 0, 1, 50},
+      {"loaf_slowblink", SND_PURR, 200, 0, 1, 50},   {"curl_breathe", SND_PURR, 300, 0, 1, 30},
+  };
+  if (!cfg_.sound || quiet()) return;
+  const char* n = ME_CLIPS[c].name;
+  for (const Cue& q : CUES) {
+    if (strncmp(n, q.prefix, strlen(q.prefix)) != 0) continue;
+    if (q.chance) {
+      if (chattyEver_ && now - lastChatty_ < 180000) return;
+      if (brain_.rand32() % 100 >= q.chance) return;
+      lastChatty_ = now;
+      chattyEver_ = true;
+    }
+    pendSnd_ = q.snd;
+    pendAt_ = now + q.delayMs;
+    pendEvery_ = q.everyMs;
+    pendLeft_ = q.count;
+    return;
+  }
+}
+
+uint8_t MePet::backlightPct(bool timeValid, int hour) const {
+  if (!timeValid) return cfg_.blDay;
+  bool night = hour >= 22 || hour < 6;
+  uint8_t pct = night ? cfg_.blNight : (hour >= 18 ? cfg_.blEvening : cfg_.blDay);
+  if (asleep() && want_ < 0) {  // also during sleep clips: no brightness jumps
+    if (night && cfg_.nightOff) return 0;
+    if (cfg_.sleepDim && pct > cfg_.blSleep) pct = cfg_.blSleep;
+  }
+  return pct;
+}
+
+// ---------------------------------------------------------------- settings (/me.json)
+bool MePet::loadSettings() {
+  File f = LittleFS.open("/me.json", "r");
+  if (!f) return false;
+  JsonDocument d;
+  bool ok = !deserializeJson(d, f);
+  f.close();
+  if (!ok) return false;
+  auto pct = [](int v, int def) { return (uint8_t)(v < 0 || v > 100 ? def : v); };
+  cfg_.blDay = pct(d["blDay"] | 100, 100);
+  cfg_.blEvening = pct(d["blEvening"] | 50, 50);
+  cfg_.blNight = pct(d["blNight"] | 10, 10);
+  cfg_.blSleep = pct(d["blSleep"] | 20, 20);
+  cfg_.sleepDim = d["sleepDim"] | true;
+  cfg_.nightOff = d["nightOff"] | false;
+  cfg_.sound = d["sound"] | true;
+  cfg_.volume = constrain((int)(d["volume"] | 2), 1, 3);
+  cfg_.quietFrom = constrain((int)(d["quietFrom"] | 21 * 60), 0, 1439);
+  cfg_.quietTo = constrain((int)(d["quietTo"] | 7 * 60), 0, 1439);
+  return true;
+}
+
+bool MePet::saveSettings() {
+  JsonDocument d;
+  d["blDay"] = cfg_.blDay;
+  d["blEvening"] = cfg_.blEvening;
+  d["blNight"] = cfg_.blNight;
+  d["blSleep"] = cfg_.blSleep;
+  d["sleepDim"] = cfg_.sleepDim;
+  d["nightOff"] = cfg_.nightOff;
+  d["sound"] = cfg_.sound;
+  d["volume"] = cfg_.volume;
+  d["quietFrom"] = cfg_.quietFrom;
+  d["quietTo"] = cfg_.quietTo;
+  File f = LittleFS.open("/me.tmp", "w");
+  if (!f) return false;
+  size_t n = serializeJson(d, f);
+  f.close();
+  return n > 0 && LittleFS.rename("/me.tmp", "/me.json");
+}
+
+// ---------------------------------------------------------------- status for the web page
+void MePet::statusJson(String& out, const char* screen, uint8_t backlight) const {
+  JsonDocument d;
+  d["ok"] = ok_;
+  d["screen"] = screen;
+  d["bl"] = backlight;
+  d["heap"] = ESP.getFreeHeap();
+  d["up"] = millis() / 1000;
+  if (ok_) {
+    d["pose"] = ME_POSE_NAMES[brain_.pose()];
+    d["asleep"] = asleep();
+    d["phase"] = world_.timeValid ? PHASE_NAMES[brain_.phase(world_)] : "?";
+    d["clip"] = clip_ >= 0 ? ME_CLIPS[clip_].name : "";
+    d["busy"] = clip_ >= 0 || want_ >= 0;
+    d["hold"] = world_.holdPose < POSE_COUNT ? ME_POSE_NAMES[world_.holdPose] : "";
+    d["holdS"] = world_.holdPose < POSE_COUNT ? (int32_t)(holdUntil_ - millis()) / 1000 : 0;
+    JsonObject fan = d["fan"].to<JsonObject>();
+    fan["speed"] = fanSpeed_;
+    fan["auto"] = forcedSpeed_ < 0;
+    fan["model"] = fanModel_;
+    fan["modelName"] = ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_];
+    fan["modelAuto"] = forcedModel_ < 0;
+    fan["onMe"] = world_.fanOnMe;
+    if (fanCtl_.valid()) fan["hi"] = serialized(String(fanCtl_.heatIndex(), 1));
+    d["hot"] = world_.hot;
+    d["quiet"] = quiet();
+    JsonObject c = d["cfg"].to<JsonObject>();
+    c["blDay"] = cfg_.blDay;
+    c["blEvening"] = cfg_.blEvening;
+    c["blNight"] = cfg_.blNight;
+    c["blSleep"] = cfg_.blSleep;
+    c["sleepDim"] = cfg_.sleepDim;
+    c["nightOff"] = cfg_.nightOff;
+    c["sound"] = cfg_.sound;
+    c["volume"] = cfg_.volume;
+    c["quietFrom"] = cfg_.quietFrom;
+    c["quietTo"] = cfg_.quietTo;
+  }
+  serializeJson(d, out);
+}
+
+void MePet::clipsJson(String& out) {
+  JsonDocument d;
+  static const char* const GN[G_COUNT] = {"IDLE",   "OBSERVE", "GROOM", "PLAY", "EAT",    "REST",
+                                          "SLEEPY", "SLEEP",   "WAKE",  "RARE", "BREEZE", "FAN"};
+  for (int c = 0; c < ME_CLIP_COUNT; c++) {
+    JsonArray a = d.add<JsonArray>();
+    a.add(ME_CLIPS[c].name);
+    a.add(GN[ME_CLIPS[c].group]);
+  }
+  JsonArray fans = d.add<JsonArray>();  // last row: fan model names
+  for (int i = 0; i < ME_FAN_COUNT; i++) fans.add(ME_FAN_NAMES[i]);
+  serializeJson(d, out);
 }

@@ -78,7 +78,14 @@ Màn hình mặc định là **Mè**, một con mèo Anh lông ngắn xám đen 
 
 Mè rất thích quạt: khi quạt vừa bật, Mè ngước nhìn; khi gió thổi tới (quạt quay qua lại hướng vào Mè, hoặc quạt trần/hộp luôn thổi), tai và lông đỉnh đầu bay phất phơ, ria mép bị thổi lệch, mắt híp lại sung sướng — quạt càng mạnh, lông bay càng nhanh; thỉnh thoảng Mè há miệng "aaa" vào quạt. Trời quá nóng (≥ 35 °C) Mè thích nằm dài hơn ngồi.
 
-**Lệnh Serial (115200, kiểm thử):** `me stat` · `me play <clip>` (vd `sit_breeze_L`) · `me fan 0-3|auto` · `me model 0-3|auto` · `btn` (giả lập nhấn nút) · `sys` (heap, stack, loop dài nhất, NTP, LittleFS – xem `docs/me_esp8266_resource_audit_checklist.md`).
+**Điều khiển Mè qua Wi-Fi:** mở `http://<IP đồng hồ>/me` (IP hiện trên màn hình khi khởi động; trang báo thức có liên kết "Điều khiển Mè").
+- Nút cho bé: Gọi Mè 📣 · Vuốt ve 🤚 · Cho ăn 🐟 · Chơi 🧶 · Ru ngủ 😴 · Đánh thức ☀️ — Mè tự đi tới tư thế phù hợp (nằm → ngồi…) rồi làm, sau đó "nghe lời" 2 phút (ru ngủ: 20 phút) rồi về lịch sinh hoạt; "Để Mè tự chơi" bỏ giữ ngay.
+- Quạt: tự động theo nóng bức / tắt / số 1–3; mẫu quạt theo ngày hoặc chọn cố định.
+- Tiếng kêu (còi D8): meo, mew, rừ-ừ, gừ gừ, ngáp, măm măm, hắt xì, giật mình, "aaa" vào quạt (rung theo tốc độ cánh). Mè tự kêu đúng lúc (ngáp, ăn, hắt xì, "aaa" quạt; thỉnh thoảng meo khi nhìn lên, tối đa 1 lần/3 phút), không tự kêu trong giờ yên lặng (mặc định 21:00–07:00). Âm lượng 3 mức (độ rộng xung — rõ nhất với còi thụ động).
+- Màn hình & pin: độ sáng đèn nền theo buổi; **giảm sáng khi Mè ngủ** (mặc định 20%); tùy chọn **tắt màn khi Mè ngủ đêm**; nút "Tắt màn" (nhấn nút trên đồng hồ để bật lại). LCD tốn điện ở đèn nền, màu nền sáng/tối gần như không ảnh hưởng.
+- Cài đặt lưu ở `/me.json` trên LittleFS. API: `GET /api/me` (trạng thái), `GET /api/me/clips`, `POST /api/me` với `{"act":"feed"}`, `{"clip":"sit_sneeze"}`, `{"fan":2|"auto"}`, `{"model":1|"auto"}`, `{"sound":"meow"}`, `{"screen":"me"|"clock"|"off"}`, `{"cfg":{...}}`.
+
+**Lệnh Serial (115200, kiểm thử):** `me stat` · `me play <clip>` (vd `sit_breeze_L`) · `me fan 0-3|auto` · `me model 0-3|auto` · `me act feed` · `me snd meow` · `btn` (giả lập nhấn nút) · `sys` (heap, stack, loop dài nhất, NTP, LittleFS – xem `docs/me_esp8266_resource_audit_checklist.md`).
 
 **Sửa hình Mè / quạt:** mã vẽ ở `tools/pet/` (`catmodel.py`, `poses.py`, `clips.py`, `fans.py`).
 ```

@@ -5,6 +5,7 @@
 
 #include "../../../src/me/MeBrain.h"
 #include "../../../src/me/MeEnv.h"
+#include "../../../src/me/MeSound.h"
 
 static int fails = 0;
 #define CHECK(c, ...)                                   \
@@ -176,7 +177,80 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
   (void)breezeOpportunities;
 }
 
+// Owner control: from every pose, stepToward() reaches every target pose through real
+// transition clips, and a pose hold overrides the daily routine.
+static void testControl() {
+  for (int from = 0; from < POSE_COUNT; from++) {
+    for (int to = 0; to < POSE_COUNT; to++) {
+      MeBrain b;
+      b.begin(99 + from * 7 + to, (MePose)from);
+      MeWorld w;
+      int steps = 0;
+      while (b.pose() != to && steps < 6) {
+        int c = b.stepToward((MePose)to);
+        CHECK(c >= 0, "no transition from %s toward %s", ME_POSE_NAMES[b.pose()], ME_POSE_NAMES[to]);
+        if (c < 0) break;
+        CHECK(ME_CLIPS[c].start == b.pose() && ME_CLIPS[c].end != ME_CLIPS[c].start, "bad step %s", ME_CLIPS[c].name);
+        b.finished(c, 0, w);
+        steps++;
+      }
+      CHECK(b.pose() == to && steps <= 3, "%s -> %s took %d steps", ME_POSE_NAMES[from], ME_POSE_NAMES[to], steps);
+      CHECK(b.stepToward((MePose)to) == -1, "step when already there");
+    }
+  }
+  // hold SIT at night: the routine must not pull her back to sleep while held
+  MeBrain b;
+  b.begin(5, POSE_SIT);
+  MeWorld w;
+  w.timeValid = true;
+  w.minuteOfDay = 23 * 60 + 30;
+  w.holdPose = POSE_SIT;
+  CHECK(b.desired(w) == POSE_SIT, "hold SIT ignored at night");
+  for (int i = 0; i < 500; i++) {
+    int c = b.next(w, i * 10000u);
+    if (c >= 0) {
+      CHECK(ME_CLIPS[c].end == POSE_SIT, "held SIT but played %s", ME_CLIPS[c].name);
+      b.finished(c, i * 10000u, w);
+    }
+  }
+  w.holdPose = POSE_CURL;  // "ru ngủ" at noon: she lies down and stays curled (either side)
+  w.minuteOfDay = 9 * 60;
+  CHECK(b.desired(w) == POSE_CURL, "hold CURL ignored");
+  b.begin(6, POSE_CURL_R);
+  CHECK(b.desired(w) == POSE_CURL_R, "hold CURL should accept CURL_R");
+}
+
+// Sound sequencer: every sound has sane pitches, ends at its duration, gating works.
+static void testSound() {
+  for (int s = 1; s < SND_COUNT; s++) {
+    MeSoundSeq q;
+    q.start((MeSnd)s);
+    uint32_t dur = MeSoundSeq::durationMs((MeSnd)s);
+    CHECK(dur >= 100 && dur <= 2000, "%s duration %u", ME_SND_NAMES[s], (unsigned)dur);
+    int audible = 0;
+    for (uint32_t t = 0; t < dur; t += 3) {
+      uint16_t f;
+      CHECK(q.at(t, f), "%s ended early at %u", ME_SND_NAMES[s], (unsigned)t);
+      if (f) {
+        audible++;
+        CHECK(f >= 100 && f <= 5000, "%s freq %u at %u", ME_SND_NAMES[s], f, (unsigned)t);
+      }
+    }
+    CHECK(audible > 10, "%s nearly silent", ME_SND_NAMES[s]);
+    uint16_t f;
+    CHECK(!q.at(dur, f) && f == 0 && q.playing() == SND_NONE, "%s does not end", ME_SND_NAMES[s]);
+  }
+  MeSoundSeq a;  // "aaa" gated at 10 Hz: on 0-49 ms, off 50-99 ms
+  a.start(SND_AAA, 10);
+  uint16_t f1, f2;
+  a.at(20, f1);
+  a.at(70, f2);
+  CHECK(f1 > 0 && f2 == 0, "aaa gating %u %u", f1, f2);
+}
+
 int main() {
+  testControl();
+  testSound();
   testEnv();
   testBrain(7, true, 12345);
   testBrain(7, true, 777);

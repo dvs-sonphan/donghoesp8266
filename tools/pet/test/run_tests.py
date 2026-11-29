@@ -48,7 +48,8 @@ else:
     print(f"decoder OK: {len(got)} screens bit-exact")
 
 # ---- brain / env (if present) ----
-for name, srcs in (("test_brain", ["test_brain.cpp", "../../../src/me/MeBrain.cpp", "../../../src/me/MeEnv.cpp"]),):
+for name, srcs in (("test_brain", ["test_brain.cpp", "../../../src/me/MeBrain.cpp", "../../../src/me/MeEnv.cpp",
+                                  "../../../src/me/MeSound.cpp"]),):
     if not (T / srcs[0]).exists():
         continue
     exe = build(name, [T / s for s in srcs])

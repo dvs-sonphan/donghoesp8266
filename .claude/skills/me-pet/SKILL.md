@@ -18,6 +18,18 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
 - SPI stays 10 MHz (owner's stability choice). CPU 160 MHz (measured need: big frames 138→93 ms).
 - Weather over plain HTTP (BearSSL needs ~25 KB heap → crashed the Wi-Fi SDK).
 
+## Owner control (web) and voice
+- `/me` page (`src/me/MeWeb.h`, PROGMEM) → `/api/me` routes in `main.cpp` → `MePet::act/request/
+  setFanMode/setFanModel/playSound/settings()`. `request()` interrupts the current clip, walks via
+  `MeBrain::stepToward()` (transition clips), then plays; `MeWorld.holdPose` keeps the pose for a while.
+- Settings `/me.json` (atomic tmp+rename): backlight day/evening/night/sleep, sleepDim, nightOff, sound,
+  volume, quiet hours. Backlight policy is `MePet::backlightPct()`; main applies it on the Mè screen.
+- Voice: `MeSound` (pure sequencer, host-tested) → `MeSoundOut` uses `startWaveform` on GPIO15 with duty
+  as volume. `digitalWrite(15, …)` kills the waveform, so main only drives the buzzer LOW when
+  `!me.soundBusy()`; alarms call `me.hide()` which stops the voice. Ticked from loop and from every
+  decoded TFT row so glides stay smooth during 90 ms frames. Clip → sound cues: `MePet::clipSound()`.
+- Heap after this feature: ~27.1 KB free idle (was 29.0 KB). String tables live in RAM on ESP8266.
+
 ## Where things are
 | Part | Files |
 |---|---|
@@ -29,7 +41,9 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
 | Decoder (pure C++, host-tested) | `src/me/MeDecoder.*` (uzlib in `lib/uzlib`) |
 | Heat index + fan speed controller | `src/me/MeEnv.*` |
 | Behaviour (phases, weights, meals, cooldowns) | `src/me/MeBrain.*` |
-| Arduino glue: TFT, LittleFS, fan animation, serial cmds | `src/me/MePet.*` |
+| Arduino glue: TFT, LittleFS, fan animation, serial cmds, owner control, settings | `src/me/MePet.*` |
+| Voice (buzzer sequences) | `src/me/MeSound.*` |
+| Web page | `src/me/MeWeb.h` |
 | Integration (screens, button, NTP, sensors, backlight) | `src/main.cpp` |
 | Host tests | `tools/pet/test/` (`run_tests.py`, `test_decoder.cpp`, `test_brain.cpp`) |
 

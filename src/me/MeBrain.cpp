@@ -57,6 +57,10 @@ MePhase MeBrain::phase(const MeWorld& w) const {
 }
 
 MePose MeBrain::desired(const MeWorld& w) const {
+  if (w.holdPose < POSE_COUNT) {  // the owner asked: sleep here / stay up
+    MePose h = (MePose)w.holdPose;
+    return (asleepPose(h) && asleepPose(pose_)) ? pose_ : h;
+  }
   if (!w.timeValid) return pose_;  // clock unknown: stay put, neutral idling only
   MePhase ph = phase(w);
   switch (ph) {
@@ -81,9 +85,15 @@ MePose MeBrain::desired(const MeWorld& w) const {
 // pose graph: SIT <-> LOAF <-> CURL / CURL_R
 static MePose hop(MePose from, MePose to) {
   if (from == to) return from;
+  if (asleepPose(from) && asleepPose(to)) return to;  // turn over
   if (from == POSE_SIT) return POSE_LOAF;
   if (from == POSE_LOAF) return to == POSE_SIT ? POSE_SIT : POSE_CURL;
   return POSE_LOAF;  // from a curl
+}
+
+int MeBrain::stepToward(MePose target) {
+  if (target >= POSE_COUNT || target == pose_) return -1;
+  return pickTransition(hop(pose_, target));
 }
 
 int MeBrain::pickTransition(MePose to) {

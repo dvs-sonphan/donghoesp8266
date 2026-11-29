@@ -24,6 +24,7 @@ using fs::Dir;
 #include <LittleFS.h>
 #include "LunarDate.h"
 #include "me/MePet.h"
+#include "me/MeWeb.h"
 
 
 // --- CONFIG ---
@@ -116,6 +117,10 @@ void setBacklight(int pct) {
   analogWrite(BACKLIGHT_PIN, pct >= 100 ? 255 : pct * 255 / 100);
 }
 bool clockVisible() { return screenMode == SCREEN_CLOCK && !isAlarmRinging; }
+bool screenOff = false;  // "Tắt màn" từ web: đèn nền tắt tới khi nhấn nút / có lệnh khác
+void updateMeTimeAndBacklight();
+void showMeScreen();
+void showClockScreen();
 
 // Button Debounce
 bool lastButtonState = HIGH; // PULLUP -> HIGH là nhả, LOW là nhấn
@@ -147,6 +152,7 @@ const char index_html[] PROGMEM = R"rawliteral(
   </style>
 </head>
 <body>
+  <p><a href="/me" style="color:#FFD700;font-size:18px">&#128049; Điều khiển Mè</a></p>
   <h2>Settings</h2>
   <div class="card">
     <h3 style="color:#07E0; margin-top:0">Location</h3>
@@ -866,7 +872,8 @@ void updateClock() {
           // Use alarmCheckTimeStr for 24-hour logic matching!
           if (alarmsList[i].enabled && alarmCheckTimeStr == alarmsList[i].time && currentDateStr == alarmsList[i].date && alarmCheckTimeStr != lastTriggeredMinute) {
               if (!isAlarmRinging) {
-                  me.hide(millis()); // Mè nhường màn hình cho báo thức
+                  me.hide(millis()); // Mè nhường màn hình cho báo thức (và dừng tiếng kêu)
+                  screenOff = false;
                   isAlarmRinging = true;
                   lastTriggeredMinute = alarmCheckTimeStr; // Chống lặp trong cùng 1 phút
                   
@@ -1131,6 +1138,77 @@ void setup() {
       server.send(400, "text/plain", "Bad Request");
   });
 
+  // --- Mè ---
+  server.on("/me", HTTP_GET, [](){
+    server.send_P(200, "text/html; charset=utf-8", ME_HTML);
+  });
+  server.on("/api/me/clips", HTTP_GET, [](){
+    String out;
+    MePet::clipsJson(out);
+    server.send(200, "application/json", out);
+  });
+  server.on("/api/me", HTTP_GET, [](){
+    String out;
+    const char* scr = screenOff ? "off" : (screenMode == SCREEN_ME ? "me" : "clock");
+    me.statusJson(out, scr, backlightPct);
+    server.send(200, "application/json", out);
+  });
+  server.on("/api/me", HTTP_POST, [](){
+    if (!me.ok()) { server.send(503, "text/plain", "Me not running"); return; }
+    if (!server.hasArg("plain") || server.arg("plain").length() > MAX_POST_BODY) {
+      server.send(400, "text/plain", "Bad Request"); return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain"))) { server.send(400, "text/plain", "Bad JSON"); return; }
+    if (isAlarmRinging) { server.send(409, "text/plain", "Alarm ringing"); return; }
+    uint32_t now = millis();
+    bool ok = false;
+    auto toMe = [&]() {
+      screenOff = false;
+      if (screenMode != SCREEN_ME) showMeScreen();
+    };
+    if (doc["act"].is<const char*>()) {
+      toMe();
+      ok = me.act(doc["act"].as<const char*>(), now);
+    } else if (doc["clip"].is<const char*>()) {
+      toMe();
+      ok = me.request(MePet::clipIndex(doc["clip"].as<const char*>()), now);
+    } else if (!doc["fan"].isNull()) {
+      me.setFanMode(doc["fan"].is<int>() ? doc["fan"].as<int>() : -1, now);
+      ok = true;
+    } else if (!doc["model"].isNull()) {
+      me.setFanModel(doc["model"].is<int>() ? doc["model"].as<int>() : -1);
+      ok = true;
+    } else if (doc["sound"].is<const char*>()) {
+      ok = me.playSound(doc["sound"].as<const char*>(), now);
+    } else if (doc["screen"].is<const char*>()) {
+      String v = doc["screen"].as<const char*>();
+      ok = true;
+      if (v == "me") toMe();
+      else if (v == "clock") { screenOff = false; showClockScreen(); }
+      else if (v == "off") { if (screenMode != SCREEN_ME) showMeScreen(); screenOff = true; }
+      else ok = false;
+    } else if (doc["cfg"].is<JsonObject>()) {
+      JsonObject c = doc["cfg"];
+      MePet::Settings& st = me.settings();
+      auto pct = [](int v) { return (uint8_t)constrain(v, 0, 100); };
+      st.blDay = pct(c["blDay"] | (int)st.blDay);
+      st.blEvening = pct(c["blEvening"] | (int)st.blEvening);
+      st.blNight = pct(c["blNight"] | (int)st.blNight);
+      st.blSleep = pct(c["blSleep"] | (int)st.blSleep);
+      st.sleepDim = c["sleepDim"] | st.sleepDim;
+      st.nightOff = c["nightOff"] | st.nightOff;
+      st.sound = c["sound"] | st.sound;
+      st.volume = constrain((int)(c["volume"] | (int)st.volume), 1, 3);
+      st.quietFrom = constrain((int)(c["quietFrom"] | (int)st.quietFrom), 0, 1439);
+      st.quietTo = constrain((int)(c["quietTo"] | (int)st.quietTo), 0, 1439);
+      me.applySettings();
+      ok = me.saveSettings();
+    }
+    updateMeTimeAndBacklight();
+    server.send(ok ? 200 : 400, "text/plain", ok ? "OK" : "Bad Request");
+  });
+
   server.on("/stop_alarm", HTTP_GET, [](){
     if (isAlarmRinging) needScreenRefresh = true;
     isAlarmRinging = false;
@@ -1162,11 +1240,8 @@ void updateMeTimeAndBacklight() {
     yday = localtime(&raw)->tm_yday;
   }
   me.setTime(valid, h * 60 + m, yday);
-  int pct = 100;
-  if (screenMode == SCREEN_ME && !isAlarmRinging && valid) {
-    if (h >= 22 || h < 6) pct = 10;        // đêm
-    else if (h >= 18) pct = 50;            // tối
-  }
+  int pct = 100;  // đồng hồ / báo thức: luôn sáng
+  if (screenMode == SCREEN_ME && !isAlarmRinging) pct = screenOff ? 0 : me.backlightPct(valid, h);
   setBacklight(pct);
 }
 
@@ -1189,6 +1264,10 @@ void onShortPress() {
       isAlarmRinging = false;
       digitalWrite(BUZZER_PIN, LOW);
       needScreenRefresh = true;
+  } else if (screenOff) {
+      screenOff = false;  // màn đang tắt: nhấn nút chỉ bật lại
+      updateMeTimeAndBacklight();
+      Serial.println("Screen on");
   } else if (me.ok()) {
       if (screenMode == SCREEN_ME) showClockScreen();
       else showMeScreen();
@@ -1363,6 +1442,7 @@ void loopBody() {
   // Xác nhận lưu tiếng Beep
   if (confirmationBeepPending) {
       if ((long)(now - confirmationBeepEndTime) < 0) {
+          if (me.soundBusy()) me.stopSound();
           digitalWrite(BUZZER_PIN, HIGH);
       } else {
           digitalWrite(BUZZER_PIN, LOW);
@@ -1392,9 +1472,10 @@ void loopBody() {
               digitalWrite(BUZZER_PIN, LOW); // Silent alarm mode
           }
       }
-  } else {
-      digitalWrite(BUZZER_PIN, LOW); // Đảm bảo còi tắt
+  } else if (!me.soundBusy()) {
+      digitalWrite(BUZZER_PIN, LOW); // Đảm bảo còi tắt (trừ khi Mè đang kêu)
   }
+  me.soundTick(millis());
   
   if (needScreenRefresh && screenMode == SCREEN_ME && me.ok() && !isAlarmRinging) {
       needScreenRefresh = false;  // hết báo thức / đổi vị trí: vẽ lại Mè

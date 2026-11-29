@@ -44,7 +44,7 @@ Công cụ đo đã có sẵn trong firmware:
 | LittleFS đã dùng / tổng | 2 768 KB / 3 048 KB (còn 280 KB) | `me.pak` 2 737 KB + alarms/location |
 | Free heap sau boot (trước Wi-Fi) | 32 160 B | sau khi nạp asset Mè |
 | Free heap trước gọi thời tiết | 30 560 B (max block 30 232) | Wi-Fi + NTP đã chạy |
-| Free heap khi chạy (web server + Mè) | 29 032 B (min 28 928) | sau 90 s |
+| Free heap khi chạy (web server + Mè) | 29 032 B (min 28 928) → **27 128 B** sau khi thêm web điều khiển + tiếng kêu | sau ~25 s; −1.9 KB (bảng chuỗi nằm trong RAM) |
 | Free heap sau 10 phút | 29 048 B | min 23 392 B lúc test web; frag 3%; stack còn trống thấp nhất 1 440 B |
 | Largest free block | 28 904 B | |
 | Heap fragmentation | 1% | |
@@ -182,6 +182,7 @@ Công cụ đo đã có sẵn trong firmware:
 - [ ] Tách dòng từng khối – chưa.
 - [ ] Đo theo trạng thái – chưa.
 - [x] Backlight PWM: phần mềm đã làm (D6/GPIO12, 1 kHz, 8-bit) – **phụ thuộc việc nối lại BLK** (§4).
+- [x] **Giảm đèn nền theo trạng thái Mè (đợt 2)**: khi Mè ngủ (cuộn tròn) đèn nền giảm còn 20% (mặc định), tùy chọn tắt hẳn khi Mè ngủ đêm, nút "Tắt màn" trên web (nhấn nút để bật lại). Đo trên thiết bị: giờ ngủ trưa → `bl 20`; "Tắt màn" → `bl 0`. Mức tiết kiệm mA **chưa đo** (cần đồng hồ). Lưu ý: màu nền sáng/tối **không** đổi đáng kể dòng tiêu thụ của LCD – chỉ đèn nền mới có tác dụng.
 - [ ] So sánh 80/160 MHz bằng dòng – chưa (đã có số đo hiệu năng, §3).
 - [ ] Wi-Fi power-save – chưa đo.
 - [ ] Ước tính thời lượng pin – chưa (cần dòng trung bình đo được).
@@ -268,6 +269,21 @@ Những điểm checklist gốc chưa có, đã phát hiện khi làm trên thi�
 - [ ] **OTA**: không khả dụng – vùng trống 496 KB < firmware 525 KB. Nạp qua USB.
 
 ---
+
+## 11b. Đợt 2 – điều khiển qua web, tiếng kêu, tiết kiệm đèn nền (2026-11-29)
+
+| Hạng mục | Kết quả đo trên thiết bị |
+|---|---|
+| Trang `/me` | 8.6 KB, tải 0.15 s |
+| `POST /api/me` (hành động/quạt/âm thanh/cài đặt) | 19–200 ms, đổi màn hình ~0.29 s (vẽ lại toàn màn) |
+| Hành động → Mè đi tới tư thế rồi diễn | đúng: vd "ru ngủ" SIT → sit_to_loaf → loaf_to_curl → curl_breathe |
+| Đầu vào sai | `act` lạ / clip lạ → 400; body > 3 KB → 400; đang báo thức → 409 |
+| Heap rảnh | 27 128 B (min 24 872 khi xử lý request), frag 2% |
+| Cont stack còn trống (thấp nhất) | 1 952 B |
+| Tiếng kêu + PWM đèn nền cùng lúc | không crash; **âm thanh chưa được nghe kiểm** (tôi không nghe được) |
+| Kiểm thử host | thêm: đường đi giữa mọi cặp tư thế ≤ 3 bước, giữ tư thế thắng lịch ngủ, 9 âm thanh đúng tần số/thời lượng |
+
+- [ ] Loại còi (chủ động/thụ động) chưa xác định: với còi **chủ động** (có mạch dao động sẵn) tiếng meo nghe như tiếng rè đổi nhịp; với còi **thụ động** nghe ra cao độ trượt. Cần chủ dự án nghe thử (`me snd meow` hoặc nút trên web).
 
 ## 12. Build, nạp và quay lại
 

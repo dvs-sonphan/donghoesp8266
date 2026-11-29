@@ -10,6 +10,7 @@
 #include "MeBrain.h"
 #include "MeDecoder.h"
 #include "MeEnv.h"
+#include "MeSound.h"
 
 class MePet {
  public:
@@ -32,8 +33,43 @@ class MePet {
   uint8_t fanSpeed() const { return fanSpeed_; }
   float heatIndex() const { return fanCtl_.valid() ? fanCtl_.heatIndex() : NAN; }
 
-  // Serial debug: "me play <clip>", "me fan <0-3|auto>", "me model <0-3|auto>", "me stat"
+  // Serial debug: "me play <clip>", "me fan <0-3|auto>", "me model <0-3|auto>", "me stat",
+  // "me act <name>", "me snd <name>"
   void command(const String& cmd, uint32_t now);
+
+  // ---- owner control (web page /me) ----
+  // Walk to the clip's start pose through transition clips, then play it. Interrupts the
+  // current clip. holdPose/holdMs: keep that pose afterwards (POSE_COUNT = no hold).
+  bool request(int clip, uint32_t now, uint8_t holdPose = POSE_COUNT, uint32_t holdMs = 0);
+  // call | pet | feed | play | sleep | wake | free
+  bool act(const char* name, uint32_t now);
+  void setFanMode(int speed, uint32_t now);  // -1 = auto (heat index)
+  void setFanModel(int model);               // -1 = auto (one per day)
+  bool playSound(const char* name, uint32_t now);
+  void soundTick(uint32_t now) { snd_.tick(now); }
+  void stopSound() { snd_.stop(); }
+  bool soundBusy() const { return snd_.busy(); }
+  static int clipIndex(const char* name);
+
+  struct Settings {
+    uint8_t blDay = 100, blEvening = 50, blNight = 10;  // % by time of day
+    uint8_t blSleep = 20;                               // cap while Mè sleeps (sleepDim)
+    bool sleepDim = true;
+    bool nightOff = false;  // 22-06 and asleep: backlight off
+    bool sound = true;
+    uint8_t volume = 2;                           // 1..3
+    uint16_t quietFrom = 21 * 60, quietTo = 7 * 60;  // no spontaneous sounds (minutes)
+  };
+  Settings& settings() { return cfg_; }
+  void applySettings() { snd_.setVolume(cfg_.volume); }
+  bool loadSettings();
+  bool saveSettings();
+  // Backlight % for the Mè screen now (time of day, Mè asleep, settings).
+  uint8_t backlightPct(bool timeValid, int hour) const;
+  bool asleep() const { return brain_.pose() == POSE_CURL || brain_.pose() == POSE_CURL_R; }
+
+  void statusJson(String& out, const char* screen, uint8_t backlight) const;
+  static void clipsJson(String& out);
 
  private:
   class FsSource : public MeSource {
@@ -47,6 +83,7 @@ class MePet {
    public:
     TFT_eSPI* tft = nullptr;
     const uint16_t* pal = nullptr;
+    MeSoundOut* snd = nullptr;  // keeps glides smooth while a big frame is drawn
     uint16_t line[MeDecoder::MAX_W];
     bool swap = false;
     void beginRect(int x, int y, int w, int h) override;
@@ -63,6 +100,9 @@ class MePet {
   void startClip(int c, uint32_t now);
   void endClip(uint32_t now, bool drawn);
   uint32_t scaled(int ms) const;
+  void clipSound(int c, uint32_t now);
+  bool quiet() const;
+  uint8_t aaaRate() const { return fanSpeed_ >= 3 ? 22 : (fanSpeed_ == 2 ? 14 : 8); }
 
   TFT_eSPI* tft_ = nullptr;
   FsSource src_;
@@ -78,6 +118,19 @@ class MePet {
   int clip_ = -1;
   uint32_t frameAt_ = 0, idleUntil_ = 0, clipT0_ = 0, maxFrameUs_ = 0, sumFrameUs_ = 0;
   uint16_t frames_ = 0;
+  bool redrawRest_ = false;
+
+  // owner requests
+  int want_ = -1;
+  uint32_t holdUntil_ = 0;
+
+  // sound
+  MeSoundOut snd_;
+  Settings cfg_;
+  MeSnd pendSnd_ = SND_NONE;
+  uint32_t pendAt_ = 0, pendEvery_ = 0, lastChatty_ = 0;
+  uint8_t pendLeft_ = 0;
+  bool chattyEver_ = false;
 
   // fan
   struct FanHdr {
