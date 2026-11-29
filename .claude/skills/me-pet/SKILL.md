@@ -12,8 +12,10 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
 `docs/me_esp8266_resource_audit_checklist.md`. Flashing basics: skill `esp8266-flash`.
 
 ## Owner decisions (do not change without asking)
-- Mè is the default screen. Short press = clock for 20 s, then back to Mè. Alarms use the old
-  alarm screen. Hold 10 s = Wi-Fi reset.
+- Mè is the default screen. Button (`onTap`/`onSleepHold` in `main.cpp`): 1 tap = Mè reacts
+  (rotates through `ROT[]`: call, walk, pet, leap, jump, play, cross, hop, butterfly, pounce, peek, bow, zoom; asleep → ear twitch via `MePet::twitch`, stays asleep); 2 taps = clock 20 s;
+  hold 2 s (mew cue) then release = sleep ⇄ wake; hold 10 s = Wi-Fi reset; alarm ringing → press stops
+  it; screen dark → press only lights it 30 s. Serial: `btn`, `btn2`, `btnhold`. Alarms use the old screen.
 - Backlight on D6/GPIO12 PWM: 06–18h 100 %, 18–22h 50 %, 22–06h 10 %; clock/alarm always 100 %.
 - SPI stays 10 MHz (owner's stability choice). CPU 160 MHz (measured need: big frames 138→93 ms).
 - Weather over plain HTTP (BearSSL needs ~25 KB heap → crashed the Wi-Fi SDK).
@@ -34,7 +36,7 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
 | Part | Files |
 |---|---|
 | Parametric cat renderer (PIL, 4× supersample) | `tools/pet/catmodel.py` |
-| Poses (`REST` = SIT, LOAF, CURL, CURL_R; `v(base, **kw)` variants) | `tools/pet/poses.py` |
+| Poses (`REST` = SIT, LOAF, CURL, CURL_R, STAND; `v(base, **kw)` variants; side view `SIDE*`, `side_gait`) | `tools/pet/poses.py` |
 | Clips: `clip(name, start, end, group, steps, fan="")`, steps `to()`, `hold()`, `loop(steps, n)` | `tools/pet/clips.py` |
 | Fan models Wall / Ceiling / Desk / Box, speed table, key colours | `tools/pet/fans.py` |
 | Builder → `data/me.pak` + `src/me/MeAssets.h` | `tools/pet/build_assets.py` |
@@ -59,15 +61,29 @@ touch the band (builder asserts it).
   end at its start pose; no nesting; no `hold` right after a loop.
 - MEF1 fan: 48 B header; frame 0 = full band, 1–4 = speed indicator 0–3, then head frames
   `5 + a*sum(nph) + sum(nph[:s]) + p`. Indicator and head rects must be disjoint.
+- Sprite frames (moving clips): `u16 ms | 0xFFFD | u32 bank offset (bit 31 = mirror) | i16 dx | i16 dy`.
+  The `sprites` blob stores each whole-cat pose once in its own tight rect (`u16 0 | 0xFFFE | u32 z |
+  i16 0 | i16 0 | u16 x,y,w,h | z`). Wall-key pixels (`== wall[src y]`) become the room (blob `scene`:
+  320 wall indices + grass tuft rect). The decoder paints bbox(this sprite, box the previous sprite
+  frame drew), room outside the sprite; after any non-sprite frame the previous box = whole cat area.
+  Builder asserts: after a sprite frame, screen == room outside the sprite's box.
+- Side view: pose key `side` (+1 facing right, -1 left). Left-facing sprites are stored as the
+  right-facing pose and drawn mirrored (no extra flash). Side poses must fit inside the 240-wide
+  model canvas at dx 0 (the builder renders the source at dx 0; anything past x 240 is lost).
+- Clips in `clips.py`: `sprite_run([(pose, dx, dy, ms), ...])` (must end at dx, dy = 0); helpers
+  `walk()`, `pace()`, `hops()` (off-screen waypoints |dx| >= 240 = leave and re-enter). No sprites in loops.
 - Groups: `IDLE OBSERVE GROOM PLAY EAT REST SLEEPY SLEEP WAKE RARE BREEZE FAN`; `fan` side
   (`L R D C`) is required exactly for BREEZE/FAN clips.
 
 ## Budgets (measured 2026-11-29 — re-measure after changes)
-- LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB`; pak now ~2737 KB → ~200 KB headroom.
-  Big new clips: prefer `loop()` over unrolled frames.
+- LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB` = 2952 KB; estimate now 2944 KB → **8 KB
+  headroom**. New poses cost ~10 KB each in the sprite bank; sprite clip frames only 12 B. Prefer reusing
+  poses (mirror, dx/dy) and `loop()`; drop something before adding art.
 - Free heap while running ~29 KB (min seen 23 KB under web load). Never add TLS or big buffers
   without `sys` measurements. Cont stack: 1.4 KB free at worst.
 - Frame cost: small dirty-rect 5–7 ms; whole-cat pose change ~92 ms (SPI bound). Full Mè redraw ~220 ms.
+  Sprite frames (measured 2026-11-29): side walk ~111 ms, hops ~64–95 ms, first frame of a run ~150 ms
+  (erases the whole cat area). Moving clips run 10–60 % longer than their plan.
 - No blocking calls mid-clip: NTP / weather already wait for `!me.busy()`. Any new network or
   filesystem work must do the same.
 
@@ -86,7 +102,7 @@ touch the band (builder asserts it).
 
 ## Adding things
 - **New clip**: add to `CLIPS` in `clips.py` (start/end must be REST poses connected in the pose
-  graph SIT↔LOAF↔CURL/CURL_R); give it a group; brain weights per group/phase live in
+  graph STAND↔SIT↔LOAF↔CURL/CURL_R); give it a group; brain weights per group/phase live in
   `MeBrain::weight()` — add a rule only if the group logic doesn't cover it. Rebuild + tests.
 - **New fan model**: class in `fans.py` with `side`, `period`/`table`, `states()`; add to `MODELS`.
   Model of the day = `dayOfYear % ME_FAN_COUNT`. Key colours go in `KEY_COLORS` so they stay exact.

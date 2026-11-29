@@ -119,6 +119,7 @@ void setBacklight(int pct) {
 bool clockVisible() { return screenMode == SCREEN_CLOCK && !isAlarmRinging; }
 bool screenOff = false;  // "Tắt màn" từ web: đèn nền tắt tới khi nhấn nút / có lệnh khác
 void updateMeTimeAndBacklight();
+bool screenWakeActive();
 void showMeScreen();
 void showClockScreen();
 
@@ -1242,6 +1243,7 @@ void updateMeTimeAndBacklight() {
   me.setTime(valid, h * 60 + m, yday);
   int pct = 100;  // đồng hồ / báo thức: luôn sáng
   if (screenMode == SCREEN_ME && !isAlarmRinging) pct = screenOff ? 0 : me.backlightPct(valid, h);
+  if (screenWakeActive() && pct < 20) pct = 20;  // vừa bấm nút trong lúc tối: sáng 30 s
   setBacklight(pct);
 }
 
@@ -1257,22 +1259,64 @@ void showMeScreen() {
   if (!isAlarmRinging) me.show(millis());
 }
 
-// Nhấn nhanh: tắt báo thức nếu đang kêu; nếu không: Mè <-> đồng hồ
-void onShortPress() {
-  if (isAlarmRinging) {
-      Serial.println("Short click detected: Snoozing alarm!");
-      isAlarmRinging = false;
-      digitalWrite(BUZZER_PIN, LOW);
-      needScreenRefresh = true;
-  } else if (screenOff) {
-      screenOff = false;  // màn đang tắt: nhấn nút chỉ bật lại
-      updateMeTimeAndBacklight();
-      Serial.println("Screen on");
-  } else if (me.ok()) {
-      if (screenMode == SCREEN_ME) showClockScreen();
-      else showMeScreen();
-      Serial.printf("Screen -> %s\n", screenMode == SCREEN_ME ? "ME" : "CLOCK");
+// Nút bấm (một nút D3):
+//  1 bấm  -> Mè làm trò, luân phiên (gọi, đi dạo, vuốt, nhảy, chơi, nhảy tới lui, bướm, trốn tìm, rủ chơi,
+//            chạy vòng); Mè đang ngủ -> chỉ giật tai
+//            đang xem đồng hồ -> về Mè
+//  2 bấm  -> đồng hồ 20 giây
+//  giữ 2 s (Mè kêu "mew" báo hiệu), nhả trước 10 s -> ru ngủ <-> đánh thức
+//  giữ 10 s -> reset Wi-Fi
+//  màn đang tối -> bấm chỉ bật sáng 30 s;  đang báo thức -> chạm là tắt chuông
+const unsigned long TAP_WINDOW_MS = 400, SLEEP_HOLD_MS = 2000, SCREEN_WAKE_MS = 30000;
+unsigned long screenWakeUntil = 0;
+bool screenWakeActive() { return (long)(screenWakeUntil - millis()) > 0; }
+
+bool screenDark() { return screenMode == SCREEN_ME && !isAlarmRinging && (screenOff || backlightPct == 0); }
+
+void wakeScreen() {
+  screenOff = false;
+  screenWakeUntil = millis() + SCREEN_WAKE_MS;
+  updateMeTimeAndBacklight();
+  Serial.println(F("[btn] screen on"));
+}
+
+void stopAlarmByButton() {
+  Serial.println(F("[btn] alarm stopped"));
+  isAlarmRinging = false;
+  digitalWrite(BUZZER_PIN, LOW);
+  needScreenRefresh = true;
+}
+
+void onTap(int taps) {
+  if (!me.ok()) return;
+  if (taps >= 2) {
+    showClockScreen();
+    Serial.println(F("[btn] x2 -> clock"));
+    return;
   }
+  if (screenMode != SCREEN_ME) {
+    showMeScreen();
+    Serial.println(F("[btn] -> me"));
+    return;
+  }
+  uint32_t now = millis();
+  if (me.asleep()) {
+    me.twitch(now);
+    Serial.println(F("[btn] twitch"));
+    return;
+  }
+  static const char* const ROT[] = {"call", "walk", "pet", "leap", "jump", "play", "cross", "hop",
+                                     "butterfly", "pounce", "peek", "bow", "zoom"};
+  static uint8_t r = 0;
+  me.act(ROT[r], now);
+  r = (r + 1) % (sizeof(ROT) / sizeof(ROT[0]));
+}
+
+void onSleepHold() {
+  if (!me.ok()) return;
+  if (screenMode != SCREEN_ME) showMeScreen();
+  me.act(me.asleep() ? "wake" : "sleep", millis());
+  updateMeTimeAndBacklight();
 }
 
 // --- Đo tài nguyên (checklist docs/me_esp8266_resource_audit_checklist.md) ---
@@ -1350,21 +1394,27 @@ void loopBody() {
       lastWifiCheck = now;
   }
 
-  // Xử lý nút nhấn MỘT NÚT DUY NHẤT (D3 / FLASH):
-  // - Nhấn nhả nhanh: Tắt chuông báo thức; nếu không có báo thức: Mè <-> đồng hồ (20 giây)
-  // - Nhấn giữ 10 giây: Đặt lại Wi-Fi
-  static unsigned long btnPressTime = 0;
-  static bool btnIsPressed = false;
-  static bool longPressHandled = false;
-  
+  // Nút nhấn (D3 / FLASH): xem onTap()/onSleepHold() ở trên
+  static unsigned long btnPressTime = 0, tapDeadline = 0;
+  static bool btnIsPressed = false, longPressHandled = false, holdCued = false, pressUsed = false;
+  static int taps = 0;
+
   if (digitalRead(SNOOZE_BTN_PIN) == LOW) {
       if (!btnIsPressed) {
           btnIsPressed = true;
           btnPressTime = millis();
-          longPressHandled = false;
+          longPressHandled = holdCued = pressUsed = false;
+          if (isAlarmRinging) { stopAlarmByButton(); pressUsed = true; taps = 0; }
+          else if (screenDark()) { wakeScreen(); pressUsed = true; taps = 0; }
       } else {
+          unsigned long held = millis() - btnPressTime;
+          if (!pressUsed && !holdCued && held > SLEEP_HOLD_MS && me.ok()) {
+              holdCued = true;  // báo hiệu: thả tay bây giờ là ru ngủ / đánh thức
+              taps = 0;
+              if (me.settings().sound) me.playSound("mew", millis());
+          }
           // Đang nhấn giữ, kiểm tra xem đã qua 10 giây chưa
-          if (!longPressHandled && (millis() - btnPressTime > WIFI_RESET_HOLD_MS)) {
+          if (!longPressHandled && held > WIFI_RESET_HOLD_MS) {
               longPressHandled = true;
               Serial.println("Long press detected: Resetting WiFi...");
               me.hide(millis());
@@ -1381,16 +1431,17 @@ void loopBody() {
               ESP.restart(); 
           }
       }
-  } else {
-      if (btnIsPressed) {
-          btnIsPressed = false;
-          // Phát hiện người dùng đã nhả ngón tay
-          unsigned long pressDuration = millis() - btnPressTime;
-          if (!longPressHandled && pressDuration > 50 && pressDuration < WIFI_RESET_HOLD_MS) {
-              // Đây là một cú click ngắn hợp lệ (chống dội > 50ms và không phải nhấn giữ)
-              onShortPress();
-          }
+  } else if (btnIsPressed) {
+      btnIsPressed = false;
+      unsigned long held = millis() - btnPressTime;
+      if (!pressUsed && !longPressHandled) {
+          if (holdCued) onSleepHold();
+          else if (held > 50) { taps++; tapDeadline = millis() + TAP_WINDOW_MS; }  // chống dội 50 ms
       }
+  }
+  if (taps && !btnIsPressed && (long)(millis() - tapDeadline) >= 0) {
+      onTap(taps);
+      taps = 0;
   }
 
   // Hết 20 giây xem đồng hồ -> quay lại Mè
@@ -1405,7 +1456,10 @@ void loopBody() {
       if (ch == '\n' || ch == '\r') {
           serialLine.trim();
           if (serialLine.startsWith("me")) me.command(serialLine, millis());
-          else if (serialLine == "btn") onShortPress();  // giả lập nhấn nút (kiểm thử)
+          // giả lập nút (kiểm thử): btn = 1 bấm, btn2 = 2 bấm, btnhold = giữ 2 s
+          else if (serialLine == "btn") { if (isAlarmRinging) stopAlarmByButton(); else if (screenDark()) wakeScreen(); else onTap(1); }
+          else if (serialLine == "btn2") onTap(2);
+          else if (serialLine == "btnhold") onSleepHold();
           else if (serialLine == "sys") printSys("cmd");
           serialLine = "";
       } else if (serialLine.length() < 64) {

@@ -42,6 +42,16 @@ a{color:var(--acc)}
 <button class="act" onclick="act('play')"><span>🧶</span>Chơi</button>
 <button class="act" onclick="act('sleep')"><span>😴</span>Ru ngủ</button>
 <button class="act" onclick="act('wake')"><span>☀️</span>Đánh thức</button>
+<button class="act" onclick="act('walk')"><span>🐾</span>Đi dạo</button>
+<button class="act" onclick="act('jump')"><span>⬆️</span>Nhảy cao</button>
+<button class="act" onclick="act('hop')"><span>↔️</span>Nhảy tới lui</button>
+<button class="act" onclick="act('zoom')"><span>💨</span>Chạy vòng</button>
+<button class="act" onclick="act('peek')"><span>🙈</span>Trốn tìm</button>
+<button class="act" onclick="act('bow')"><span>🎾</span>Rủ chơi</button>
+<button class="act" onclick="act('butterfly')"><span>🦋</span>Con bướm</button>
+<button class="act" onclick="act('leap')"><span>🦘</span>Nhảy ra vào</button>
+<button class="act" onclick="act('cross')"><span>🚶</span>Đi ngang qua</button>
+<button class="act" onclick="act('pounce')"><span>🐭</span>Vồ mồi</button>
 </div>
 <div class="seg" style="margin-top:10px"><button onclick="act('free')">🌿 Để Mè tự chơi</button></div>
 
@@ -87,7 +97,7 @@ a{color:var(--acc)}
 
 <script>
 const $=id=>document.getElementById(id);
-const POSE={SIT:'đang ngồi',LOAF:'đang nằm',CURL:'đang ngủ',CURL_R:'đang ngủ'};
+const POSE={SIT:'đang ngồi',LOAF:'đang nằm',CURL:'đang ngủ',CURL_R:'đang ngủ',STAND:'đang đứng'};
 const PH={NIGHT:'đêm',WAKEUP:'thức dậy',BREAKFAST:'bữa sáng',ACTIVE:'giờ chơi',GROOMREST:'chải lông',NAP:'ngủ trưa',EXPLORE:'khám phá',DINNER:'bữa tối',EVENING:'buổi tối',WINDDOWN:'chuẩn bị ngủ','?':'chưa có giờ'};
 const FAN={wall:'Treo tường',ceil:'Trần',desk:'Bàn',box:'Hộp'};
 const SND=[['meow','Meo~'],['mew','Mew'],['trill','Rừ-ừ'],['purr','Gừ gừ'],['yawn','Ngáp'],['nom','Măm măm'],['sneeze','Hắt xì'],['surprise','Giật mình'],['aaa','Aaa quạt']];

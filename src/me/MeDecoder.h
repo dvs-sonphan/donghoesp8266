@@ -23,12 +23,32 @@ class MeSink {
   virtual void endRect() = 0;
 };
 
+// What lies behind Mè (for sprite frames): plain wall colour per screen row, plus the grass tuft.
+struct MeScene {
+  const uint8_t* bgRow = nullptr;  // 320 palette indices, the wall at row y
+  const uint8_t* bush = nullptr;   // bw*bh indices of the scene inside the tuft rect
+  uint16_t bx = 0, by = 0, bw = 0, bh = 0;
+  uint16_t minY = 0;  // sprites never draw above this row (the fan band)
+  uint8_t at(int x, int y) const {
+    if (bush && x >= bx && x < bx + bw && y >= by && y < by + bh) return bush[(y - by) * bw + (x - bx)];
+    return bgRow[y];
+  }
+};
+
 class MeDecoder {
  public:
   static const int MAX_RECTS = 48;
   static const int MAX_W = 240;
   static const int MAX_H = 320;
   static const uint16_t LOOP = 0xFFFF;
+  // Sprite record (in the sprite bank blob): one tight rect; drawn shifted by (dx, dy), its wall
+  // pixels (== bgRow[source y]) replaced by the scene at the destination. The decoder paints the
+  // bounding box of this sprite and of the box the previous sprite frame drew (the whole cat area
+  // after any other frame), room outside the sprite, so the previous pose is erased.
+  //   u16 0 | 0xFFFE | u32 zbytes | i16 0 | i16 0 | u16 x,y,w,h | zbytes
+  static const uint16_t SPRITE = 0xFFFE;
+  // Sprite frame in a clip: u16 ms | 0xFFFD | u32 offset in the sprite bank | i16 dx | i16 dy
+  static const uint16_t SPRITE_REF = 0xFFFD;
 
   void begin(MeSource* src);
 
@@ -39,6 +59,9 @@ class MeDecoder {
   // the clip, or a negative error code.
   int nextFrame(MeSink& sink);
   bool clipOpen() const { return clipLen_ != 0; }
+  // Needed by clips with sprite frames (else they fail with E_FORMAT). Pointer is kept.
+  void setScene(const MeScene* sc) { scene_ = sc; }
+  void setSpriteBank(uint32_t off, uint32_t len) { bankOff_ = off, bankLen_ = len; }
   void closeClip() { clipLen_ = 0; }
 
   // ---- single self-contained record (fan frames, rest images) ----
@@ -63,6 +86,8 @@ class MeDecoder {
   };
   static int readCb(TINF_DATA* d);
   int inflateRects(uint32_t zoff, uint32_t zbytes, const uint16_t* rects, int nr, MeSink& sink);
+  int drawSprite(uint32_t off, int ms, int dx, int dy, bool mirror, MeSink& sink);
+  void inflateInit(uint32_t zoff, uint32_t zbytes);
 
   MeSource* src_ = nullptr;
   Ctx ctx_;
@@ -70,8 +95,13 @@ class MeDecoder {
   uint8_t in_[256];
   uint32_t inPos_ = 0, inLeft_ = 0;
   uint8_t row_[MAX_W];
+  uint8_t out_[MAX_W];
+  const MeScene* scene_ = nullptr;
+  uint32_t bankOff_ = 0, bankLen_ = 0;
   uint16_t rects_[MAX_RECTS * 4];
 
   uint32_t clipOff_ = 0, clipLen_ = 0, cur_ = 0;
+  bool lastReset_ = true;            // previous frame was not a sprite frame
+  int16_t lx0_ = 0, ly0_ = 0, lx1_ = 0, ly1_ = 0;  // screen box the last sprite frame drew
   int32_t loopLeft_ = -1;  // -1: no loop record active
 };

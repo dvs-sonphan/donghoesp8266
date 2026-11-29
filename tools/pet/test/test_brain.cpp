@@ -194,7 +194,8 @@ static void testControl() {
         b.finished(c, 0, w);
         steps++;
       }
-      CHECK(b.pose() == to && steps <= 3, "%s -> %s took %d steps", ME_POSE_NAMES[from], ME_POSE_NAMES[to], steps);
+      CHECK(b.pose() == to && steps <= ((from == POSE_STAND || to == POSE_STAND) ? 4 : 3),  // STAND hangs off SIT
+            "%s -> %s took %d steps", ME_POSE_NAMES[from], ME_POSE_NAMES[to], steps);
       CHECK(b.stepToward((MePose)to) == -1, "step when already there");
     }
   }

@@ -33,6 +33,10 @@ TONGUE = (214, 120, 132)
 BOWL = (196, 74, 64)
 BOWL_DARK = (150, 52, 46)
 FOOD = (150, 100, 60)
+HIND = (50, 53, 60)
+BF_WING = (250, 196, 64)
+BF_SPOT = (226, 110, 40)
+BF_BODY = (60, 44, 40)
 
 # --- pose parameters -------------------------------------------------------
 DEFAULT = dict(
@@ -59,8 +63,18 @@ DEFAULT = dict(
     # (+1 from a fan on the left, -1 from the right, 0 from above), flut = flutter phase 0..1
     wind=0.0, wdir=0.0, flut=0.0,
     light=1.0,  # overall brightness (night tint applied to whole frame)
+    # hind legs, seen behind the body when standing / walking / jumping (front view)
+    hind=0, hplx=86, hply=298, hprx=154, hpry=298, hleg_w=28,
+    shadow=1.0,  # ground shadow strength (0 while airborne sprite frames)
+    # a butterfly Mè can watch: position, visibility 0..1, wing phase 0..1
+    bfx=200.0, bfy=150.0, bf=0.0, bfw=0.0,
+    # side view (profile) for walking / running / leaping across the room: 0 = front view,
+    # +1 = facing right, -1 = facing left (drawn as the mirror image of +1). In side view the
+    # leg keys mean: (sl*, pl*) near front leg, (sr*, pr*) far front leg, hpl* near hind paw,
+    # hpr* far hind paw; ear_l = near ear, ear_r = far ear.
+    side=0,
 )
-DISCRETE = {"paw_l_front", "paw_r_front", "tail_front", "flip", "toes"}
+DISCRETE = {"paw_l_front", "paw_r_front", "tail_front", "flip", "toes", "hind", "side"}
 
 
 def pose(**kw):
@@ -157,14 +171,46 @@ def fur_texture(img, seed, n, center, area):
 
 
 # --- background -------------------------------------------------------------
+GRASS = [(58, 112, 52), (78, 140, 62), (104, 166, 74), (136, 188, 92)]
+BUSH_RECT = (0, 248, 52, 72)  # x, y, w, h on screen (bottom-left corner, clear of the fan band)
+
+
 @lru_cache(maxsize=1)
-def background():
+def bush_layer():
+    """A tuft of grass in the bottom-left corner of Mè's room (screen coordinates, not scaled)."""
+    img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    rnd = random.Random(7)
+    x0, y0, w, h = BUSH_RECT
+    base = y0 + h - 4
+    blades = []
+    for i in range(26):
+        bx = x0 + 4 + rnd.random() * (w - 14)
+        ln = h * (0.45 + 0.5 * rnd.random()) * (1 - 0.35 * abs(bx - (x0 + w * 0.42)) / w)
+        lean = (bx - (x0 + w * 0.42)) * 0.55 + rnd.uniform(-8, 8)
+        blades.append((ln, bx, lean, rnd.choice(GRASS), rnd.uniform(2.4, 4.2)))
+    blades.sort(key=lambda b: -b[0])  # long (back) blades first, short ones in front
+    for ln, bx, lean, col, bw in blades:
+        tip = (bx + lean, base - ln)
+        mid = (bx + lean * 0.35, base - ln * 0.55)
+        poly(d, [(bx - bw, base), (mid[0] - bw * 0.6, mid[1]), tip, (mid[0] + bw * 0.6, mid[1]), (bx + bw, base)],
+             col + (255,))
+    # a dark root mound so the tuft stands on the floor
+    ell(d, x0 + w * 0.42, base + 1, w * 0.46, 5, (52, 86, 44, 255))
+    return img
+
+
+@lru_cache(maxsize=2)
+def background(bush=True):
     y = np.linspace(0, 1, _s(H))[:, None]
     top = np.array([245, 236, 220])
     bot = np.array([222, 205, 180])
     img = top + (bot - top) * y[..., None]
     img = np.broadcast_to(img, (_s(H), _s(W), 3)).astype(np.uint8)
-    return Image.fromarray(img, "RGB").convert("RGBA")
+    img = Image.fromarray(img, "RGB").convert("RGBA")
+    if bush:
+        img.alpha_composite(bush_layer())
+    return img
 
 
 # --- body layer ----------------------------------------------------------------
@@ -175,6 +221,10 @@ def body_layer(p):
     if not p["tail_front"]:
         line(d, tail, FUR, p["tail_w"])
         ell(d, *tail[-1], p["tail_w"] / 2, p["tail_w"] / 2, FUR)
+    if p["hind"]:  # behind the chest, a little darker (further away)
+        for hx, hy in ((p["hplx"], p["hply"]), (p["hprx"], p["hpry"])):
+            capsule(d, hx + (6 if hx < p["bx"] else -6), p["by"] + 10, hx, hy - 3, p["hleg_w"], HIND)
+            ell(d, hx, hy, p["paw_rx"] * 0.85, p["paw_ry"] * 0.9, HIND)
     ell(d, p["bx"], p["by"], p["brx"], p["bry"], FUR)
     # chest bib
     bib = Image.new("RGBA", img.size, (0, 0, 0, 0))
@@ -401,6 +451,160 @@ def bowl_layer(alpha):
     return img
 
 
+def butterfly_layer(p):
+    """Small yellow butterfly at screen position (bfx, bfy) (not scaled with the cat)."""
+    img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    a = int(255 * min(1.0, p["bf"]))
+    x, y = p["bfx"], p["bfy"]
+    k = 0.25 + 0.75 * abs(math.cos(math.pi * p["bfw"]))  # wing opening
+    for sgn in (-1, 1):
+        ell(d, x + sgn * 6 * k, y - 3, 6.5 * k, 6, BF_WING + (a,))
+        ell(d, x + sgn * 4.5 * k, y + 4, 4.5 * k, 4, BF_WING + (a,))
+        ell(d, x + sgn * 6 * k, y - 3, 2.2 * k, 2.2, BF_SPOT + (a,))
+    ell(d, x, y, 1.4, 6, BF_BODY + (a,))
+    line(d, [(x - 0.5, y - 6), (x - 3, y - 11)], BF_BODY + (a,), 0.8)
+    line(d, [(x + 0.5, y - 6), (x + 3, y - 11)], BF_BODY + (a,), 0.8)
+    return img
+
+
+# --- side view (profile, facing right) -------------------------------------------------
+def _hind_leg(d, hipx, hipy, px, py, w, col):
+    """Cat hind leg in profile: thigh, shin back down to the hock, foot forward to the paw."""
+    hockx, hocky = px - 9, py - 26
+    ell(d, hipx, hipy, w * 1.05, w * 1.25, col)
+    capsule(d, hipx - 2, hipy + w * 0.5, hockx, hocky, w * 0.78, col)
+    capsule(d, hockx, hocky, px, py - 3, w * 0.62, col)
+    ell(d, px + 3, py, w * 0.62, w * 0.36, col)
+
+
+def _front_leg(d, sx, sy, px, py, w, col):
+    capsule(d, sx, sy, px, py - 4, w, col)
+    ell(d, px + 3, py, w * 0.62, w * 0.36, col)
+
+
+def side_body_layer(p):
+    img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    bx, by, brx, bry = p["bx"], p["by"], p["brx"], p["bry"]
+    lw = p["leg_w"]
+    hipx, hipy = bx - brx * 0.55, by + bry * 0.05
+    # far legs, darker (further away)
+    _front_leg(d, p["srx"], p["sry"], p["prx"], p["pry"], lw * 0.9, HIND)
+    _hind_leg(d, hipx + 6, hipy, p["hprx"], p["hpry"], lw * 0.9, HIND)
+    tail = bezier((p["t0x"], p["t0y"]), (p["t1x"], p["t1y"]), (p["t2x"], p["t2y"]), (p["t3x"], p["t3y"]))
+    line(d, tail, FUR, p["tail_w"])
+    ell(d, *tail[-1], p["tail_w"] / 2, p["tail_w"] / 2, FUR)
+    # torso: long body, rounder chest in front and rump behind, neck up to the head
+    ell(d, bx, by, brx, bry, FUR)
+    ell(d, bx + brx * 0.55, by - bry * 0.1, bry * 1.0, bry * 1.05, FUR)
+    ell(d, hipx, by, bry * 0.95, bry * 1.0, FUR)
+    capsule(d, bx + brx * 0.6, by - bry * 0.4, p["hx"] - 10, p["hy"] + 18, bry * 1.2, FUR)
+    # near legs
+    _hind_leg(d, hipx, hipy, p["hplx"], p["hply"], lw, FUR)
+    _front_leg(d, p["slx"], p["sly"], p["plx"], p["ply"], lw, FUR)
+    # lighter chest
+    bib = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ell(ImageDraw.Draw(bib), bx + brx * 0.78, by - bry * 0.05, bry * 0.5, bry * 0.7, FUR_LIGHT + (90,))
+    bib = bib.filter(ImageFilter.GaussianBlur(_s(6)))
+    m = np.asarray(img.split()[3])
+    bib.putalpha(Image.fromarray(np.minimum(np.asarray(bib.split()[3]), m)))
+    img = Image.alpha_composite(img, bib)
+    img = shade(img, 0, 0)
+    img = fur_texture(img, 13, 2000, (bx, by), (0, 100, 240, 318))
+    d = ImageDraw.Draw(img)
+    # a soft line where the near thigh meets the belly, and toe lines on the near paws
+    for px, py in ((p["plx"], p["ply"]), (p["hplx"], p["hply"])):
+        for dx in (0, 7):
+            line(d, [(px + dx + 2, py - 3), (px + dx + 3, py + 4)], FUR_DARK + (255,), 1.3)
+    return img
+
+
+def side_head_layer(p):
+    """Head in profile, facing right, in local coords (centre of the HL canvas)."""
+    c = HL / 2
+    img = Image.new("RGBA", (_s(HL), _s(HL)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+
+    def P(x, y):
+        return (c + x, c + y)
+
+    def ear(pts, base, ang):
+        a = math.radians(ang)
+        return [P(base[0] + (x - base[0]) * math.cos(a) - (y - base[1]) * math.sin(a),
+                  base[1] + (x - base[0]) * math.sin(a) + (y - base[1]) * math.cos(a)) for x, y in pts]
+
+    # far ear (darker, a little forward), then skull, cheek, muzzle, near ear
+    poly(d, ear([(2, -30), (18, -66), (30, -26)], (16, -28), -p["ear_r"]), HIND)
+    ell(d, *P(0, 0), 40, 36, FUR)
+    ell(d, *P(4, 14), 36, 28, FUR)
+    ell(d, *P(34, 12), 17, 14, FUR)
+    near = [(-28, -18), (-14, -68), (8, -30)]
+    poly(d, ear(near, (-10, -24), -p["ear_l"]), FUR)
+    img = shade(img, p["hx"] - c, p["hy"] - c)
+    img = fur_texture(img, 9, 900, P(0, 0), (c - 60, c - 80, c + 60, c + 50))
+    d = ImageDraw.Draw(img)
+    poly(d, ear([(-21, -24), (-14, -56), (0, -31)], (-10, -24), -p["ear_l"]), EAR_IN)
+    # muzzle, nose, mouth, chin
+    ell(d, *P(38, 17), 12, 8, MUZZLE)
+    poly(d, [P(46, 2), P(53, 6), P(50, 11), P(44, 9)], NOSE)
+    mo = p["mouth"]
+    if mo > 0.02:
+        mh = 4 + 10 * mo
+        poly(d, [P(46, 19), P(30, 21), P(42, 21 + mh)], MOUTH_IN)
+        ell(d, *P(40, 20 + mh * 0.7), 4, 2 + mh * 0.2, TONGUE)
+    else:
+        line(d, [P(49, 12), P(47, 19), P(40, 23), P(32, 21)], FUR_DARK + (255,), 1.6)
+    ell(d, *P(36, 27), 9, 4, FUR)
+    for x, y in [(36, 14), (40, 18), (33, 19)]:
+        ell(d, *P(x, y), 1, 1, FUR_DARK)
+    # eye: almond, pupil looking ahead
+    ex, ey = 20, -4
+    if p["happy"] > 0.5:
+        line(d, [P(ex + k, ey + 2 - 6 * (1 - (k / 11) ** 2)) for k in range(-11, 12, 2)], EYE_RIM + (255,), 2.4)
+    else:
+        ell(d, *P(ex, ey), 12, 13, EYE_RIM)
+        ell(d, *P(ex + 1, ey), 9.5, 10.5, EYE)
+        ell(d, *P(ex + 2, ey + 2), 6.5, 7, EYE_IN)
+        ell(d, *P(ex + 4 + p["pdx"] * 0.3, ey + p["pdy"] * 0.3), p["pw"] * 0.45, 8.5, (10, 10, 12))
+        ell(d, *P(ex - 1, ey - 5), 2.6, 2.6, (255, 255, 255))
+        lid = p["lid"]
+        if lid > 0.01:
+            cx, cy = P(ex, ey)
+            col = img.getpixel((int(_s(cx - 2)), int(_s(cy - 18))))[:3]
+            edge = cy - 14 + 27 * min(lid, 1.0)
+            layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            ImageDraw.Draw(layer).rectangle([_s(cx - 14), _s(cy - 15), _s(cx + 14), _s(edge)], fill=col + (255,))
+            mm = Image.new("L", img.size, 0)
+            ell(ImageDraw.Draw(mm), cx, cy, 13, 14, 255)
+            layer.putalpha(Image.fromarray(np.minimum(np.asarray(layer.split()[3]), np.asarray(mm))))
+            img.alpha_composite(layer)
+            d = ImageDraw.Draw(img)
+            line(d, [(cx - 12 + k * 2.4, edge + 2 * (1 - ((k - 5) / 5) ** 2)) for k in range(11)], EYE_RIM + (255,), 2)
+    d = ImageDraw.Draw(img)
+    wc = (235, 235, 238, 210)
+    for dy in (-3, 2, 7):
+        pts = [P(38 + k, 15 + dy * 0.3 + dy * k / 16 + 0.005 * k * k) for k in range(0, 40, 4)]
+        line(d, pts, wc, 1.1)
+    return img
+
+
+SIDE_HEAD = 1.18
+
+
+def side_cat_layer(p):
+    cat = side_body_layer(p)
+    head = side_head_layer(p)
+    n = int(round(head.size[0] * SIDE_HEAD))  # British Shorthair: big round head
+    head = head.resize((n, n), Image.LANCZOS).crop(((n - head.size[0]) // 2,) * 2 + ((n + head.size[0]) // 2,) * 2)
+    if abs(p["tilt"]) > 0.01:
+        head = head.rotate(p["tilt"], resample=Image.BICUBIC, center=(_s(HL / 2), _s(HL / 2)))
+    hl = Image.new("RGBA", cat.size, (0, 0, 0, 0))
+    hl.paste(head, (int(round(_s(p["hx"] - HL / 2))), int(round(_s(p["hy"] - HL / 2)))))
+    cat.alpha_composite(hl)
+    return cat
+
+
 # --- compose ----------------------------------------------------------------
 def _place(layer):
     """Scale a full-size layer by CAT_SCALE about CAT_ORIGIN."""
@@ -417,24 +621,37 @@ def render_cat_rgba(p):
     cat = body_layer(p)
     return _place(cat)
 
-def render(p):
-    """Return a 240x320 RGB PIL image for pose dict p."""
-    bg = background().copy()
+def render_scene(bush=True):
+    """The empty room (no cat, no shadow), through the same resampling as render()."""
+    return background(bush).copy().convert("RGB").resize((W, H), Image.LANCZOS)
+
+
+def render(p, bush=True):
+    """Return a 240x320 RGB PIL image for pose dict p (bush=False: plain wall, for sprites)."""
+    if p["side"] < 0:  # facing left = mirror image (the plain wall is the same in every column)
+        assert not bush, "left-facing side poses are sprites only"
+        return render(dict(p, side=1), bush).transpose(Image.FLIP_LEFT_RIGHT)
+    bg = background(bush).copy()
     # ground shadow follows body width, fades when jumping
     sh = Image.new("RGBA", bg.size, (0, 0, 0, 0))
     sw = max(p["brx"] + 28, 100)
-    ell(ImageDraw.Draw(sh), p["bx"] + 8, 306, sw, 12, (60, 40, 20, int(90 - min(40, abs(p["jump"]) * 4))))
+    shx = (p["plx"] + p["hplx"]) / 2 if p["side"] else p["bx"] + 8
+    ell(ImageDraw.Draw(sh), shx, 306, sw, 12,
+        (60, 40, 20, int((90 - min(40, abs(p["jump"]) * 4)) * p["shadow"])))
     sh = sh.filter(ImageFilter.GaussianBlur(_s(4)))
     bg.alpha_composite(_place(sh))
 
-    cat = body_layer(p)
-    head = head_layer(p)
-    if abs(p["tilt"]) > 0.01:
-        head = head.rotate(p["tilt"], resample=Image.BICUBIC, center=(_s(HL / 2), _s(HL / 2)))
-    hl = Image.new("RGBA", cat.size, (0, 0, 0, 0))
-    hl.paste(head, (int(round(_s(p["hx"] - HL / 2))), int(round(_s(p["hy"] - HL / 2)))))
-    cat.alpha_composite(hl)
-    paws = front_paws_layer(p)
+    if p["side"]:
+        cat = side_cat_layer(p)
+    else:
+        cat = body_layer(p)
+        head = head_layer(p)
+        if abs(p["tilt"]) > 0.01:
+            head = head.rotate(p["tilt"], resample=Image.BICUBIC, center=(_s(HL / 2), _s(HL / 2)))
+        hl = Image.new("RGBA", cat.size, (0, 0, 0, 0))
+        hl.paste(head, (int(round(_s(p["hx"] - HL / 2))), int(round(_s(p["hy"] - HL / 2)))))
+        cat.alpha_composite(hl)
+    paws = None if p["side"] else front_paws_layer(p)
     if paws is not None:
         cat.alpha_composite(paws)
     if p["flip"]:
@@ -444,6 +661,8 @@ def render(p):
     if p["bowl"] > 0.005:
         cat.alpha_composite(bowl_layer(p["bowl"]))
     bg.alpha_composite(_place(cat))
+    if p["bf"] > 0.01:
+        bg.alpha_composite(butterfly_layer(p))
     out = bg.convert("RGB").resize((W, H), Image.LANCZOS)
     if p["light"] < 0.999:
         arr = np.asarray(out).astype(np.float32) * p["light"]

@@ -2,18 +2,18 @@
 #pragma once
 #include <stdint.h>
 
-#define ME_ASSET_VERSION "096739f52477f08f"
+#define ME_ASSET_VERSION "cc5ab9cbe85f957f"
 #define ME_WBITS 12
 #define ME_PAK_PATH "/me.pak"
 #define ME_PAK_HEADER 24
-#define ME_PAK_SIZE 2803065
+#define ME_PAK_SIZE 3004537
 
 struct MeBlob {
   uint32_t off;
   uint32_t len;
 };
 
-enum MePose : uint8_t { POSE_SIT, POSE_LOAF, POSE_CURL, POSE_CURL_R, POSE_COUNT };
+enum MePose : uint8_t { POSE_SIT, POSE_LOAF, POSE_CURL, POSE_CURL_R, POSE_STAND, POSE_COUNT };
 enum MeGroup : uint8_t { G_IDLE, G_OBSERVE, G_GROOM, G_PLAY, G_EAT, G_REST, G_SLEEPY, G_SLEEP, G_WAKE, G_RARE, G_BREEZE, G_FAN, G_COUNT };
 
 #define ME_FAN_BAND_H 92
@@ -26,68 +26,90 @@ struct MeClipInfo {
   char fan;
   uint32_t durationMs;
   MeBlob blob;
+  bool sprite;  // needs the scene (MeScene)
 };
 
-static const MeBlob ME_PAL_BLOB = {1393695, 512};
-static const MeBlob ME_REST_BLOB[POSE_COUNT] = { {1422205, 14050}, {1411597, 10608}, {1394207, 8702}, {1402909, 8688} };
-static const char* const ME_POSE_NAMES[POSE_COUNT] = { "SIT", "LOAF", "CURL", "CURL_R" };
-static const char* const ME_GROUP_NAMES[G_COUNT] = { "IDLE", "OBSERVE", "GROOM", "PLAY", "EAT", "REST", "SLEEPY", "SLEEP", "WAKE", "RARE", "BREEZE", "FAN" };
+inline const MeBlob ME_PAL_BLOB = {1374718, 512};
+inline const MeBlob ME_SPRITES_BLOB = {2818249, 163818};  // whole-cat poses of moving clips
+// room behind sprite frames: 320 wall indices, then the tuft rect
+inline const MeBlob ME_SCENE_BLOB = {1434490, 3970};
+#define ME_BUSH_X 0
+#define ME_BUSH_Y 247
+#define ME_BUSH_W 50
+#define ME_BUSH_H 73
+inline const MeBlob ME_REST_BLOB[POSE_COUNT] = { {1406066, 15117}, {1394465, 11601}, {1375230, 9617}, {1384847, 9618}, {1421183, 13307} };
+inline const char* const ME_POSE_NAMES[POSE_COUNT] = { "SIT", "LOAF", "CURL", "CURL_R", "STAND" };
+inline const char* const ME_GROUP_NAMES[G_COUNT] = { "IDLE", "OBSERVE", "GROOM", "PLAY", "EAT", "REST", "SLEEPY", "SLEEP", "WAKE", "RARE", "BREEZE", "FAN" };
 
-#define ME_CLIP_COUNT 50
-static const MeClipInfo ME_CLIPS[ME_CLIP_COUNT] = {
-  {"sit_blink", POSE_SIT, POSE_SIT, G_IDLE, 0, 270, {1436255, 2777}},
-  {"sit_blink2", POSE_SIT, POSE_SIT, G_IDLE, 0, 660, {1439032, 5538}},
-  {"sit_look", POSE_SIT, POSE_SIT, G_IDLE, 0, 2530, {2161566, 4930}},
-  {"sit_wag", POSE_SIT, POSE_SIT, G_IDLE, 0, 1470, {2718749, 27873}},
-  {"sit_slowblink", POSE_SIT, POSE_SIT, G_IDLE, 0, 1940, {2289048, 4191}},
-  {"sit_tilt_l", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 2080, {2531059, 58452}},
-  {"sit_tilt_r", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 2080, {2589511, 58300}},
-  {"sit_lookup", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 3240, {2166496, 56788}},
-  {"sit_yawn", POSE_SIT, POSE_SIT, G_SLEEPY, 0, 1940, {2746622, 56443}},
-  {"sit_groom", POSE_SIT, POSE_SIT, G_GROOM, 0, 3600, {2028996, 130439}},
-  {"sit_licklips", POSE_SIT, POSE_SIT, G_GROOM, 0, 690, {2159435, 2131}},
-  {"sit_play", POSE_SIT, POSE_SIT, G_PLAY, 0, 2080, {2223284, 65764}},
-  {"sit_eat", POSE_SIT, POSE_SIT, G_EAT, 0, 6500, {1581017, 111691}},
-  {"sit_sneeze", POSE_SIT, POSE_SIT, G_RARE, 0, 1880, {2293239, 40967}},
-  {"sit_surprise", POSE_SIT, POSE_SIT, G_RARE, 0, 1400, {2467007, 64052}},
-  {"sit_stretch", POSE_SIT, POSE_SIT, G_WAKE, 0, 2380, {2334206, 132801}},
-  {"sit_to_loaf", POSE_SIT, POSE_LOAF, G_REST, 0, 540, {2647811, 70938}},
-  {"loaf_to_sit", POSE_LOAF, POSE_SIT, G_WAKE, 0, 540, {1249222, 74112}},
-  {"loaf_stretch", POSE_LOAF, POSE_SIT, G_WAKE, 0, 2380, {1059425, 125166}},
-  {"loaf_blink", POSE_LOAF, POSE_LOAF, G_IDLE, 0, 270, {907653, 2853}},
-  {"loaf_wag", POSE_LOAF, POSE_LOAF, G_IDLE, 0, 1440, {1323334, 12895}},
-  {"loaf_slowblink", POSE_LOAF, POSE_LOAF, G_REST, 0, 2800, {1055015, 4410}},
-  {"loaf_yawn", POSE_LOAF, POSE_LOAF, G_SLEEPY, 0, 1940, {1336229, 57466}},
-  {"loaf_doze", POSE_LOAF, POSE_LOAF, G_SLEEPY, 0, 5090, {1050386, 4629}},
-  {"loaf_to_curl", POSE_LOAF, POSE_CURL, G_SLEEPY, 0, 1770, {1184591, 64631}},
-  {"curl_to_loaf", POSE_CURL, POSE_LOAF, G_WAKE, 0, 1970, {158023, 66318}},
-  {"curl_breathe", POSE_CURL, POSE_CURL, G_SLEEP, 0, 2200, {24, 31506}},
-  {"curl_ear", POSE_CURL, POSE_CURL, G_SLEEP, 0, 320, {154037, 3986}},
-  {"curl_turn", POSE_CURL, POSE_CURL_R, G_SLEEP, 0, 1790, {224341, 126713}},
-  {"curlr_to_loaf", POSE_CURL_R, POSE_LOAF, G_WAKE, 0, 1970, {506682, 66571}},
-  {"curlr_breathe", POSE_CURL_R, POSE_CURL_R, G_SLEEP, 0, 2200, {351054, 27074}},
-  {"curlr_ear", POSE_CURL_R, POSE_CURL_R, G_SLEEP, 0, 320, {502724, 3958}},
-  {"curlr_turn", POSE_CURL_R, POSE_CURL, G_SLEEP, 0, 1790, {573253, 126774}},
-  {"sit_breeze_L", POSE_SIT, POSE_SIT, G_BREEZE, 'L', 1980, {1492864, 43863}},
-  {"loaf_breeze_L", POSE_LOAF, POSE_LOAF, G_BREEZE, 'L', 1980, {957801, 46083}},
-  {"curl_breeze_L", POSE_CURL, POSE_CURL, G_BREEZE, 'L', 1740, {74974, 39588}},
-  {"curlr_breeze_L", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'L', 1740, {421371, 41037}},
-  {"sit_breeze_R", POSE_SIT, POSE_SIT, G_BREEZE, 'R', 1980, {1536727, 44290}},
-  {"loaf_breeze_R", POSE_LOAF, POSE_LOAF, G_BREEZE, 'R', 1980, {1003884, 46502}},
-  {"curl_breeze_R", POSE_CURL, POSE_CURL, G_BREEZE, 'R', 1740, {114562, 39475}},
-  {"curlr_breeze_R", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'R', 1740, {462408, 40316}},
-  {"sit_breeze_D", POSE_SIT, POSE_SIT, G_BREEZE, 'D', 1980, {1444570, 48294}},
-  {"loaf_breeze_D", POSE_LOAF, POSE_LOAF, G_BREEZE, 'D', 1980, {910506, 47295}},
-  {"curl_breeze_D", POSE_CURL, POSE_CURL, G_BREEZE, 'D', 1740, {31530, 43444}},
-  {"curlr_breeze_D", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'D', 1740, {378128, 43243}},
-  {"sit_fan_watch_L", POSE_SIT, POSE_SIT, G_FAN, 'L', 3610, {1905886, 61528}},
-  {"sit_fan_watch_C", POSE_SIT, POSE_SIT, G_FAN, 'C', 3610, {1846401, 59485}},
-  {"sit_fan_watch_R", POSE_SIT, POSE_SIT, G_FAN, 'R', 3610, {1967414, 61582}},
-  {"sit_fan_aaa_L", POSE_SIT, POSE_SIT, G_FAN, 'L', 2620, {1692708, 77105}},
-  {"sit_fan_aaa_R", POSE_SIT, POSE_SIT, G_FAN, 'R', 2620, {1769813, 76588}},
+#define ME_CLIP_COUNT 64
+inline const MeClipInfo ME_CLIPS[ME_CLIP_COUNT] = {
+  {"sit_blink", POSE_SIT, POSE_SIT, G_IDLE, 0, 270, {1438460, 2724}, false},
+  {"sit_blink2", POSE_SIT, POSE_SIT, G_IDLE, 0, 660, {1441184, 5432}, false},
+  {"sit_look", POSE_SIT, POSE_SIT, G_IDLE, 0, 2530, {2177855, 4870}, false},
+  {"sit_wag", POSE_SIT, POSE_SIT, G_IDLE, 0, 1470, {2735720, 27154}, false},
+  {"sit_slowblink", POSE_SIT, POSE_SIT, G_IDLE, 0, 1940, {2313551, 4084}, false},
+  {"sit_tilt_l", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 2080, {2551711, 56977}, false},
+  {"sit_tilt_r", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 2080, {2608688, 56850}, false},
+  {"sit_lookup", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 3240, {2182725, 55487}, false},
+  {"sit_yawn", POSE_SIT, POSE_SIT, G_SLEEPY, 0, 1940, {2762874, 55375}, false},
+  {"sit_groom", POSE_SIT, POSE_SIT, G_GROOM, 0, 3600, {2047990, 127790}, false},
+  {"sit_licklips", POSE_SIT, POSE_SIT, G_GROOM, 0, 690, {2175780, 2075}, false},
+  {"sit_play", POSE_SIT, POSE_SIT, G_PLAY, 0, 2080, {2238212, 64340}, false},
+  {"sit_eat", POSE_SIT, POSE_SIT, G_EAT, 0, 6500, {1609962, 109671}, false},
+  {"sit_sneeze", POSE_SIT, POSE_SIT, G_RARE, 0, 1880, {2317635, 40113}, false},
+  {"sit_surprise", POSE_SIT, POSE_SIT, G_RARE, 0, 1400, {2488510, 63201}, false},
+  {"sit_stretch", POSE_SIT, POSE_SIT, G_WAKE, 0, 2380, {2357748, 130762}, false},
+  {"sit_to_loaf", POSE_SIT, POSE_LOAF, G_REST, 0, 540, {2665538, 70052}, false},
+  {"sit_to_stand", POSE_SIT, POSE_STAND, G_PLAY, 0, 310, {2735590, 130}, true},
+  {"stand_to_sit", POSE_STAND, POSE_SIT, G_IDLE, 0, 270, {2989360, 13597}, true},
+  {"stand_blink", POSE_STAND, POSE_STAND, G_IDLE, 0, 270, {2982067, 2663}, false},
+  {"stand_walk", POSE_STAND, POSE_STAND, G_PLAY, 0, 5640, {3002957, 610}, true},
+  {"stand_jump", POSE_STAND, POSE_STAND, G_PLAY, 0, 1180, {2986896, 214}, true},
+  {"stand_hop", POSE_STAND, POSE_STAND, G_PLAY, 0, 5280, {2986022, 874}, true},
+  {"stand_leap", POSE_STAND, POSE_STAND, G_PLAY, 0, 4000, {2987110, 682}, true},
+  {"stand_zoom", POSE_STAND, POSE_STAND, G_RARE, 0, 4480, {3003567, 970}, true},
+  {"stand_cross", POSE_STAND, POSE_STAND, G_PLAY, 0, 9340, {2984920, 1102}, true},
+  {"stand_pounce", POSE_STAND, POSE_STAND, G_PLAY, 0, 3490, {2989026, 334}, true},
+  {"stand_peek", POSE_STAND, POSE_STAND, G_PLAY, 0, 10600, {2987792, 1234}, true},
+  {"stand_bow", POSE_STAND, POSE_STAND, G_PLAY, 0, 1720, {2984730, 190}, true},
+  {"sit_purr", POSE_SIT, POSE_SIT, G_REST, 0, 3910, {2302552, 10999}, false},
+  {"sit_butterfly", POSE_SIT, POSE_SIT, G_OBSERVE, 0, 2160, {1579917, 30045}, false},
+  {"loaf_to_sit", POSE_LOAF, POSE_SIT, G_WAKE, 0, 540, {1232504, 73245}, false},
+  {"loaf_stretch", POSE_LOAF, POSE_SIT, G_WAKE, 0, 2380, {1045116, 123741}, false},
+  {"loaf_blink", POSE_LOAF, POSE_LOAF, G_IDLE, 0, 270, {895485, 2811}, false},
+  {"loaf_wag", POSE_LOAF, POSE_LOAF, G_IDLE, 0, 1440, {1305749, 12458}, false},
+  {"loaf_slowblink", POSE_LOAF, POSE_LOAF, G_REST, 0, 2800, {1040786, 4330}, false},
+  {"loaf_yawn", POSE_LOAF, POSE_LOAF, G_SLEEPY, 0, 1940, {1318207, 56511}, false},
+  {"loaf_doze", POSE_LOAF, POSE_LOAF, G_SLEEPY, 0, 5090, {1036183, 4603}, false},
+  {"loaf_to_curl", POSE_LOAF, POSE_CURL, G_SLEEPY, 0, 1770, {1168857, 63647}, false},
+  {"curl_to_loaf", POSE_CURL, POSE_LOAF, G_WAKE, 0, 1970, {154185, 65386}, false},
+  {"curl_breathe", POSE_CURL, POSE_CURL, G_SLEEP, 0, 2200, {24, 27067}, false},
+  {"curl_ear", POSE_CURL, POSE_CURL, G_SLEEP, 0, 320, {150161, 4024}, false},
+  {"curl_turn", POSE_CURL, POSE_CURL_R, G_SLEEP, 0, 1790, {219571, 125525}, false},
+  {"curlr_to_loaf", POSE_CURL_R, POSE_LOAF, G_WAKE, 0, 1970, {497412, 66284}, false},
+  {"curlr_breathe", POSE_CURL_R, POSE_CURL_R, G_SLEEP, 0, 2200, {345096, 25207}, false},
+  {"curlr_ear", POSE_CURL_R, POSE_CURL_R, G_SLEEP, 0, 320, {493412, 4000}, false},
+  {"curlr_turn", POSE_CURL_R, POSE_CURL, G_SLEEP, 0, 1790, {563696, 125571}, false},
+  {"sit_breeze_L", POSE_SIT, POSE_SIT, G_BREEZE, 'L', 1980, {1493874, 42849}, false},
+  {"loaf_breeze_L", POSE_LOAF, POSE_LOAF, G_BREEZE, 'L', 1980, {944798, 45326}, false},
+  {"curl_breeze_L", POSE_CURL, POSE_CURL, G_BREEZE, 'L', 1740, {70744, 39223}, false},
+  {"curlr_breeze_L", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'L', 1740, {412826, 40876}, false},
+  {"sit_breeze_R", POSE_SIT, POSE_SIT, G_BREEZE, 'R', 1980, {1536723, 43194}, false},
+  {"loaf_breeze_R", POSE_LOAF, POSE_LOAF, G_BREEZE, 'R', 1980, {990124, 46059}, false},
+  {"curl_breeze_R", POSE_CURL, POSE_CURL, G_BREEZE, 'R', 1740, {109967, 40194}, false},
+  {"curlr_breeze_R", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'R', 1740, {453702, 39710}, false},
+  {"sit_breeze_D", POSE_SIT, POSE_SIT, G_BREEZE, 'D', 1980, {1446616, 47258}, false},
+  {"loaf_breeze_D", POSE_LOAF, POSE_LOAF, G_BREEZE, 'D', 1980, {898296, 46502}, false},
+  {"curl_breeze_D", POSE_CURL, POSE_CURL, G_BREEZE, 'D', 1740, {27091, 43653}, false},
+  {"curlr_breeze_D", POSE_CURL_R, POSE_CURL_R, G_BREEZE, 'D', 1740, {370303, 42523}, false},
+  {"sit_fan_watch_L", POSE_SIT, POSE_SIT, G_FAN, 'L', 3610, {1927611, 60215}, false},
+  {"sit_fan_watch_C", POSE_SIT, POSE_SIT, G_FAN, 'C', 3610, {1869448, 58163}, false},
+  {"sit_fan_watch_R", POSE_SIT, POSE_SIT, G_FAN, 'R', 3610, {1987826, 60164}, false},
+  {"sit_fan_aaa_L", POSE_SIT, POSE_SIT, G_FAN, 'L', 2620, {1719633, 75174}, false},
+  {"sit_fan_aaa_R", POSE_SIT, POSE_SIT, G_FAN, 'R', 2620, {1794807, 74641}, false},
 };
 
 #define ME_FAN_COUNT 4
 // fan models, one per day (day-of-year % ME_FAN_COUNT)
-static const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { "wall", "ceil", "desk", "box" };
-static const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { {814915, 92738}, {728967, 17661}, {746628, 68287}, {700027, 28940} };
+inline const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { "wall", "ceil", "desk", "box" };
+inline const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { {804387, 91098}, {718151, 17664}, {735815, 68572}, {689267, 28884} };

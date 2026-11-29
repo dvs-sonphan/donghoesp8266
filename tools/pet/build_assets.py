@@ -24,6 +24,20 @@ Clip file format "MEC2" (all integers little-endian):
   nrects == 0xFFFF -> loop record: u16 count | 0xFFFF | u32 offset of an earlier frame record,
            relative to the start of this clip.
            Jump there `count` more times, then continue after this record (no nesting).
+  nrects == 0xFFFD -> sprite frame: u16 ms | 0xFFFD | u32 offset of a sprite record in blob "sprites"
+           | i16 dx | i16 dy. Draws that sprite shifted by (dx, dy). Offset bit 31 set: draw it
+           mirrored left-right within its rect (Mè facing left reuses her facing-right poses).
+sprites blob: every whole-cat pose used by moving clips, stored once, in its own tight rect:
+  u16 0 | 0xFFFE | u32 zbytes | i16 0 | i16 0 | u16 x, y, w, h | zbytes (raw DEFLATE, rect indices)
+  A sprite is drawn shifted by (dx, dy), clipped to the screen and to rows >= FAN_BAND_H;
+           its wall pixels (index == wall[y], the plain room's colour of that source row) are
+           replaced by the room at the destination (wall + grass tuft, blob "scene").
+           The decoder paints the bounding box of (this sprite's box) and (the box the previous
+           sprite frame drew), the part outside this sprite with the room, so the previous pose is
+           erased. After any other frame (and at clip start) the previous box is the whole cat
+           area CAT_RECT. Invariant (asserted): after a sprite frame the screen equals the room
+           outside the sprite's box.
+scene blob: 320 x u8 wall index per screen row, then the room inside the tuft rect ME_BUSH_* (row-major).
            The header frame count counts records; playback ends at end of file.
   Cat clips never touch rows y < FAN_BAND_H (the fan band); rest images cover y >= FAN_BAND_H.
 
@@ -82,7 +96,16 @@ def key_of(p):
 
 def _render_job(item):
     k, p = item
+    if k[0] == NOBUSH:  # sprite frames: plain wall, the firmware puts the room back
+        return k, np.asarray(catmodel.render(p, bush=False))
     return k, np.asarray(catmodel.render(p))
+
+
+NOBUSH = ("~nobush", 1)  # first element of a sprite render key (sorts after pose params)
+
+
+def sprite_key(p):
+    return (NOBUSH,) + key_of(p)
 
 
 def _fan_job(item):
@@ -168,45 +191,123 @@ def frame_rects(prev, cur):
 LOOP = 0xFFFF
 
 
+SPRITE, SPRITE_REF = 0xFFFE, 0xFFFD
+SCENE = {}  # "wall": (H,) wall index per row, "room": (H, W) empty room indices (set in main)
+BANK = {}   # "rect": shared sprite rect, "offs": sprite key -> offset in "bytes" (the sprites blob)
+
+
+RESET_BOX = (0, BH, W, H)  # what a sprite frame after a non-sprite frame erases (CAT_RECT)
+
+
+def sprite_box(x, y, w, h, dx, dy):
+    """Screen box (x0, y0, x1, y1) a sprite covers, clipped to the screen below the fan band."""
+    return (max(0, x + dx), max(BH, y + dy), min(W, x + dx + w), min(H, y + dy + h))
+
+
+def composite(scr, data, x, y, dx, dy, last):
+    """Draw sprite pixels `data` (h x w, source rect at x, y) shifted by (dx, dy), exactly as the
+    firmware decoder does; returns the new `last` box. last = box drawn by the previous sprite
+    frame (RESET_BOX after other frames): the union box is painted, room outside the sprite."""
+    wall, room = SCENE["wall"], SCENE["room"]
+    h, w = data.shape
+    c = sprite_box(x, y, w, h, dx, dy)
+    cur_ok = c[2] > c[0] and c[3] > c[1]
+    boxes = [b for b in ((c if cur_ok else None), last) if b and b[2] > b[0] and b[3] > b[1]]
+    if not boxes:
+        return c
+    d = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    scr[d[1]:d[3], d[0]:d[2]] = room[d[1]:d[3], d[0]:d[2]]
+    if cur_ok:
+        x0, y0, x1, y1 = c
+        src = data[y0 - y - dy:y1 - y - dy, x0 - x - dx:x1 - x - dx]
+        key = wall[y0 - dy:y1 - dy][:, None]
+        scr[y0:y1, x0:x1] = np.where(src == key, room[y0:y1, x0:x1], src)
+    return c
+
+
 def encode_frames(start, frames, full=None, loops=()):
-    """frames: [(idx_img, ms)] -> clip bytes. full: a fixed rect stored whole in every frame.
+    """frames: [(idx_img, ms)] or sprite frames [(idx_img_without_bush, ms, dx, dy, sprite_id)]
+    -> (clip bytes, union rect, simulated screens). full: a fixed rect stored whole in every frame.
     loops: [(first, end, times)] frame ranges played `times` times (stored once)."""
     prev = start
     body = b""
     offs = []
+    sims = []
     ends = {e: (s0, t) for s0, e, t in loops}
     ux0 = uy0 = 10 ** 9
     ux1 = uy1 = -1
-    for fi, (img, ms) in enumerate(frames):
+
+    def mark(x, y, w, h):
+        nonlocal ux0, uy0, ux1, uy1
+        ux0, uy0, ux1, uy1 = min(ux0, x), min(uy0, y), max(ux1, x + w), max(uy1, y + h)
+
+    last = RESET_BOX
+    for fi, f in enumerate(frames):
+        img, ms = f[0], f[1]
         if fi in ends:
             s0, t = ends.pop(fi)
             # the body is replayed on top of its own end state: it must equal the state before it
-            before = start if s0 == 0 else frames[s0 - 1][0]
+            before = start if s0 == 0 else sims[s0 - 1]
             assert np.array_equal(prev, before), "loop body does not return to its start state"
             body += struct.pack("<HHI", t - 1, LOOP, 16 + offs[s0])
         offs.append(len(body))
         assert 0 < ms < 65536
-        rects = [full] if full else frame_rects(prev, img)
-        if rects:
-            raw = b"".join(img[y:y + h, x:x + w].tobytes() for x, y, w, h in rects)
-            z = deflate(raw)
-            body += struct.pack("<HHI", ms, len(rects), len(z))
-            body += b"".join(struct.pack("<HHHH", *r) for r in rects) + z
-            for x, y, w, h in rects:
-                ux0, uy0, ux1, uy1 = min(ux0, x), min(uy0, y), max(ux1, x + w), max(uy1, y + h)
+        if len(f) > 2:  # sprite
+            _, _, dx, dy, sid, mir = f
+            assert not any(s0 <= fi < e for s0, e, _ in loops), "sprite inside a loop"
+            x, y, w, h = srect = BANK["rects"][sid]
+            assert y + dy >= BH, f"sprite reaches into the fan band (dy {dy})"
+            data = img[y:y + h, x:x + w]
+            ref = BANK["offs"][sid]
+            if mir:
+                # img is the screen-mirrored pose at dx; the firmware mirrors within the rect,
+                # which lands 2x + w - W columns further right: shift back by that
+                data = np.fliplr(img)[y:y + h, x:x + w][:, ::-1]
+                dx -= 2 * x + w - W
+                ref |= 0x80000000
+            body += struct.pack("<HHIhh", ms, SPRITE_REF, ref, dx, dy)
+            scr = prev.copy()
+            before = last
+            last = composite(scr, data, x, y, dx, dy, last)
+            # invariant: nothing but the room outside the sprite's own box
+            out = np.ones((H, W), bool)
+            out[:BH] = False
+            if last[2] > last[0] and last[3] > last[1]:
+                out[last[1]:last[3], last[0]:last[2]] = False
+            if not np.array_equal(scr[out], SCENE["room"][out]):
+                ys_, xs_ = np.nonzero(out & (scr != SCENE["room"]))
+                raise AssertionError(f"sprite frame {fi} (dx {dx} dy {dy}, rect {srect}) leaves residue at x {xs_.min()}..{xs_.max()} y {ys_.min()}..{ys_.max()}")
+            bs = [b for b in (last, before) if b[2] > b[0] and b[3] > b[1]]
+            if bs:
+                mark(min(b[0] for b in bs), min(b[1] for b in bs),
+                     max(b[2] for b in bs) - min(b[0] for b in bs), max(b[3] for b in bs) - min(b[1] for b in bs))
         else:
-            body += struct.pack("<HHI", ms, 0, 0)
-        prev = img
+            rects = [full] if full else frame_rects(prev, img)
+            if rects:
+                raw = b"".join(img[y:y + h, x:x + w].tobytes() for x, y, w, h in rects)
+                z = deflate(raw)
+                body += struct.pack("<HHI", ms, len(rects), len(z))
+                body += b"".join(struct.pack("<HHHH", *r) for r in rects) + z
+                for r in rects:
+                    mark(*r)
+            else:
+                body += struct.pack("<HHI", ms, 0, 0)
+            scr = prev.copy()
+            for x, y, w, h in rects:
+                scr[y:y + h, x:x + w] = img[y:y + h, x:x + w]
+            last = RESET_BOX
+        sims.append(scr)
+        prev = scr
     if ends:  # loop that ends at the last frame
         (s0, t), = ends.values()
         assert len(frames) in [e for _, e, _ in loops]
-        before = start if s0 == 0 else frames[s0 - 1][0]
+        before = start if s0 == 0 else sims[s0 - 1]
         assert np.array_equal(prev, before), "loop body does not return to its start state"
         body += struct.pack("<HHI", t - 1, LOOP, 16 + offs[s0])
     if ux1 < 0:
         ux0 = uy0 = ux1 = uy1 = 0
     head = b"MEC2" + struct.pack("<HHHHHH", len(frames) + len(loops), 0, ux0, uy0, ux1 - ux0, uy1 - uy0)
-    return head + body, (ux0, uy0, ux1 - ux0, uy1 - uy0)
+    return head + body, (ux0, uy0, ux1 - ux0, uy1 - uy0), sims
 
 
 def decode_clip(buf, start):
@@ -223,6 +324,7 @@ def decode_frames(buf, off, n, start):
     remaining = None
     rec = 0
     out = []
+    last = RESET_BOX
     while (rec < n) if n is not None else (off < len(buf)):
         rec += 1
         ms, nr, zb = struct.unpack_from("<HHI", buf, off)
@@ -237,6 +339,20 @@ def decode_frames(buf, off, n, start):
             else:
                 remaining = None
             continue
+        if nr == SPRITE_REF:
+            dx, dy = struct.unpack_from("<hh", buf, off)
+            off += 4
+            mir, zb = zb >> 31, zb & 0x7FFFFFFF
+            bank = BANK["bytes"]
+            _, typ, z2, _, _, x, y, w, h = struct.unpack_from("<HHIhhHHHH", bank, zb)
+            assert typ == SPRITE
+            raw = inflate(bank[zb + 20:zb + 20 + z2])
+            assert len(raw) == w * h and x + w <= W and y + h <= H
+            data = np.frombuffer(raw, np.uint8).reshape(h, w)
+            last = composite(scr, data[:, ::-1] if mir else data, x, y, dx, dy, last)
+            out.append((scr.copy(), ms))
+            continue
+        last = RESET_BOX
         rects = [struct.unpack_from("<HHHH", buf, off + 8 * i) for i in range(nr)]
         off += 8 * nr
         if nr:
@@ -298,8 +414,10 @@ def main():
     expanded = {c["name"]: expand(c) for c in CLIPS}
     poses = {key_of(p): p for p in REST.values()}
     for fr in expanded.values():
-        for p, _ in fr:
-            poses[key_of(p)] = p
+        for p, *rest in fr:
+            if rest[1:] and p["side"] < 0:  # facing left: stored once, as the facing-right pose
+                p = dict(p, side=1)
+            poses[sprite_key(p) if rest[1:] else key_of(p)] = p
     nframes = sum(len(f) for f in expanded.values())
     print(f"{len(CLIPS)} clips, {nframes} frames, {len(poses)} unique poses")
     fjobs = fan_jobs()
@@ -312,21 +430,33 @@ def main():
     bg_band = np.asarray(catmodel.render(REST["SIT"]))[:BH]
     for k, im in rgb.items():
         assert np.array_equal(im[:BH], bg_band), "cat pose draws into the fan band"
+    room_rgb = {b: np.asarray(catmodel.render_scene(b)) for b in (False, True)}
 
     keys = sorted(rgb)  # deterministic palette input
     fkeys = sorted(frgb)
     pimg, pal565 = make_palette([rgb[k][BH:] for k in keys], [frgb[k] for k in fkeys])
     idx = {k: quantize(v, pimg) for k, v in rgb.items()}
+    plain, room = quantize(room_rgb[False], pimg), quantize(room_rgb[True], pimg)
+    wall = plain[:, 0].copy()
+    assert (plain == wall[:, None]).all(), "plain wall must be one palette colour per row"
+    bx, by, bw, bh = diff_rect([room], np.broadcast_to(wall[:, None], (H, W)))  # the tuft, as drawn
+    assert by >= BH, "the grass tuft reaches into the fan band"
+    SCENE["wall"], SCENE["room"] = wall, room
+    # sprite poses drawn without the tuft: wall pixels must really be the wall (key colour)
+    for k in idx:
+        if k[0] == NOBUSH:
+            assert (idx[k][:BH] == wall[:BH, None]).all()
     fidx = {k: quantize(v, pimg) for k, v in frgb.items()}
     rest_idx = {n: idx[key_of(p)] for n, p in REST.items()}
 
-    files = {"pal": pal565.astype("<u2").tobytes()}
+    files = {"pal": pal565.astype("<u2").tobytes(),
+             "scene": wall.tobytes() + room[by:by + bh, bx:bx + bw].tobytes()}
     expected = {"rest": {}, "clips": {}}
     blank = np.zeros((H, W), np.uint8)
 
     rest_dec = {}  # rest image decoded onto a blank screen, as the firmware/host test start
     for n in REST_NAMES:
-        buf, _ = encode_frames(blank, [(rest_idx[n], 1)], full=CAT_RECT)
+        buf, _, _ = encode_frames(blank, [(rest_idx[n], 1)], full=CAT_RECT)
         dec = decode_clip(buf, blank)
         assert np.array_equal(dec[-1][0][BH:], rest_idx[n][BH:]), f"rest {n} roundtrip"
         files[f"r_{n}"] = buf
@@ -334,22 +464,63 @@ def main():
         rest_dec[n] = dec[-1][0]
 
     table = []
+    def frames_of(seq):
+        out = []
+        for p, ms, *mv in seq:
+            if mv:
+                mir = p["side"] < 0
+                k = sprite_key(dict(p, side=1) if mir else p)
+                out.append((np.fliplr(idx[k]) if mir else idx[k], ms, mv[0], mv[1], k, mir))
+            else:
+                out.append((idx[key_of(p)], ms))
+        return out
+
+    # the sprite bank: every pose drawn as a sprite, once, with one shared rect
+    unrolled = {c["name"]: frames_of(expand(c, unroll=False)[0]) for c in CLIPS}
+    skeys = sorted({f[4] for fr in unrolled.values() for f in fr if len(f) > 2})
+    # (each pose also unmirrored at dx 0, so the rect holds what is stored as well as what is shown)
+    # each pose in its own tight rect (only what differs from the plain wall)
+    wall = SCENE["wall"]
+    BANK["rects"] = {}
+    for k in skeys:
+        ys, xs = np.nonzero(idx[k] != wall[:, None])
+        BANK["rects"][k] = (int(xs.min()), int(ys.min()), int(xs.max() + 1 - xs.min()), int(ys.max() + 1 - ys.min()))
+    bank, BANK["offs"] = b"", {}
+    for k in skeys:
+        BANK["offs"][k] = len(bank)
+        x, y, w, h = BANK["rects"][k]
+        z = deflate(idx[k][y:y + h, x:x + w].tobytes())
+        bank += struct.pack("<HHIhhHHHH", 0, SPRITE, len(z), 0, 0, x, y, w, h) + z
+    BANK["bytes"] = bank
+    files["sprites"] = bank
+    print(f"sprite bank: {len(skeys)} poses, {len(bank) / 1024:.1f} KB, rect px avg "
+          f"{sum(w * h for _, _, w, h in BANK['rects'].values()) // len(skeys)}")
+
     for c in CLIPS:
-        fr = [(idx[key_of(p)], ms) for p, ms in expanded[c["name"]]]
         once, loops = expand(c, unroll=False)
         start = rest_idx[c["start"]]
-        buf, rect = encode_frames(start, [(idx[key_of(p)], ms) for p, ms in once], loops=loops)
+        buf, rect, sims = encode_frames(start, frames_of(once), loops=loops)
         assert rect[1] >= BH or rect == (0, 0, 0, 0), f"{c['name']}: draws into the fan band {rect}"
+        # unrolled reference screens: the stored frames with loop bodies repeated
+        ref, pos = [], 0
+        for s0, s1, t in loops:
+            ref += sims[pos:s1] + sims[s0:s1] * (t - 1)
+            pos = s1
+        ref += sims[pos:]
+        fr = expanded[c["name"]]
         dec = decode_clip(buf, start)
-        assert len(dec) == len(fr)
-        for (a, _), (b, _) in zip(dec, fr):
+        assert len(dec) == len(fr) == len(ref)
+        for (a, _), b in zip(dec, ref):
             assert np.array_equal(a, b), f"{c['name']}: decode mismatch"
+        for (a, _), (p, *mv) in zip(dec, fr):  # plain frames must show exactly their pose
+            if len(mv) == 1:
+                assert np.array_equal(a, idx[key_of(p)]), f"{c['name']}: frame != pose"
         assert np.array_equal(dec[-1][0], rest_idx[c["end"]]), f"{c['name']}: last frame != rest {c['end']}"
         files[c["name"]] = buf
         dec_fw = decode_clip(buf, rest_dec[c["start"]])
         expected["clips"][c["name"]] = {"start": c["start"], "frames": [screen_hash(a, pal565) for a, _ in dec_fw],
                                         "ms": [ms for _, ms in dec_fw]}
-        table.append((c, rect, sum(ms for _, ms in fr), len(buf), len(fr)))
+        table.append((c, rect, sum(f[1] for f in fr), len(buf), len(fr)))
 
     fan_info = []
     for mi, m in enumerate(fans.MODELS):
@@ -403,28 +574,35 @@ def main():
         f.write(f"#define ME_FAN_BAND_H {BH}\n")
         f.write("// fan side a clip is for: 0 none, 'L' fan on the left, 'R' right, 'D' ceiling, 'C' centre\n")
         f.write("struct MeClipInfo {\n  const char* name;\n  MePose start;\n  MePose end;\n  MeGroup group;\n"
-                "  char fan;\n  uint32_t durationMs;\n  MeBlob blob;\n};\n\n")
+                "  char fan;\n  uint32_t durationMs;\n  MeBlob blob;\n  bool sprite;  // needs the scene (MeScene)\n};\n\n")
         o, n_ = blob["pal"]
-        f.write(f"static const MeBlob ME_PAL_BLOB = {{{o}, {n_}}};\n")
-        f.write("static const MeBlob ME_REST_BLOB[POSE_COUNT] = { " +
+        f.write(f"inline const MeBlob ME_PAL_BLOB = {{{o}, {n_}}};\n")
+        o, n_ = blob["sprites"]
+        f.write(f"inline const MeBlob ME_SPRITES_BLOB = {{{o}, {n_}}};  // whole-cat poses of moving clips\n")
+        o, n_ = blob["scene"]
+        f.write(f"// room behind sprite frames: 320 wall indices, then the tuft rect\n"
+                f"inline const MeBlob ME_SCENE_BLOB = {{{o}, {n_}}};\n"
+                f"#define ME_BUSH_X {bx}\n#define ME_BUSH_Y {by}\n#define ME_BUSH_W {bw}\n#define ME_BUSH_H {bh}\n")
+        f.write("inline const MeBlob ME_REST_BLOB[POSE_COUNT] = { " +
                 ", ".join("{%d, %d}" % blob[f"r_{n}"] for n in REST_NAMES) + " };\n")
-        f.write("static const char* const ME_POSE_NAMES[POSE_COUNT] = { " +
+        f.write("inline const char* const ME_POSE_NAMES[POSE_COUNT] = { " +
                 ", ".join(f'"{n}"' for n in REST_NAMES) + " };\n")
-        f.write("static const char* const ME_GROUP_NAMES[G_COUNT] = { " +
+        f.write("inline const char* const ME_GROUP_NAMES[G_COUNT] = { " +
                 ", ".join(f'"{g}"' for g in GROUPS) + " };\n\n")
         f.write(f"#define ME_CLIP_COUNT {len(table)}\n")
-        f.write("static const MeClipInfo ME_CLIPS[ME_CLIP_COUNT] = {\n")
+        f.write("inline const MeClipInfo ME_CLIPS[ME_CLIP_COUNT] = {\n")
         for c, rect, dur, _, _ in table:
             fan = f"'{c['fan']}'" if c["fan"] else "0"
             o, n_ = blob[c["name"]]
+            spr = "true" if any(st[0] == "sprite" for st in c["steps"]) else "false"
             f.write(f'  {{"{c["name"]}", POSE_{c["start"]}, POSE_{c["end"]}, G_{c["group"]}, {fan}, {dur}, '
-                    f'{{{o}, {n_}}}}},\n')
+                    f'{{{o}, {n_}}}, {spr}}},\n')
         f.write("};\n\n")
         f.write(f"#define ME_FAN_COUNT {len(fan_info)}\n")
         f.write("// fan models, one per day (day-of-year % ME_FAN_COUNT)\n")
-        f.write("static const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { " +
+        f.write("inline const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { " +
                 ", ".join(f'"{m.name}"' for m, _, _ in fan_info) + " };\n")
-        f.write("static const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { " +
+        f.write("inline const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { " +
                 ", ".join("{%d, %d}" % blob[f"fan_{m.name}"] for m, _, _ in fan_info) + " };\n")
 
     print(f"{'clip':16} {'from':7} {'to':7} {'group':8} {'frames':>6} {'ms':>6} {'KB':>6}")

@@ -43,6 +43,8 @@ class MePet {
   bool request(int clip, uint32_t now, uint8_t holdPose = POSE_COUNT, uint32_t holdMs = 0);
   // call | pet | feed | play | sleep | wake | free
   bool act(const char* name, uint32_t now);
+  // Button tap while she sleeps: an ear twitch, she stays asleep (keeps any hold).
+  bool twitch(uint32_t now);
   void setFanMode(int speed, uint32_t now);  // -1 = auto (heat index)
   void setFanModel(int model);               // -1 = auto (one per day)
   bool playSound(const char* name, uint32_t now);
@@ -98,6 +100,8 @@ class MePet {
   void setFanSpeed(uint8_t s, uint32_t now);
   void drawRest();
   void startClip(int c, uint32_t now);
+  bool loadScene();  // room behind sprite clips (~4 KB, heap only while such a clip plays)
+  void freeScene();
   void endClip(uint32_t now, bool drawn);
   uint32_t scaled(int ms) const;
   void clipSound(int c, uint32_t now);
@@ -108,6 +112,8 @@ class MePet {
   FsSource src_;
   TftSink sink_;
   MeDecoder dec_;
+  MeScene scene_;
+  uint8_t* sceneBuf_ = nullptr;
   MeBrain brain_;
   MeFanCtl fanCtl_;
   MeWorld world_;

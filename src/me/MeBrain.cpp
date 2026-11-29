@@ -61,6 +61,7 @@ MePose MeBrain::desired(const MeWorld& w) const {
     MePose h = (MePose)w.holdPose;
     return (asleepPose(h) && asleepPose(pose_)) ? pose_ : h;
   }
+  if (pose_ == POSE_STAND) return POSE_SIT;  // standing is only for a trick or two
   if (!w.timeValid) return pose_;  // clock unknown: stay put, neutral idling only
   MePhase ph = phase(w);
   switch (ph) {
@@ -82,12 +83,13 @@ MePose MeBrain::desired(const MeWorld& w) const {
   return POSE_SIT;
 }
 
-// pose graph: SIT <-> LOAF <-> CURL / CURL_R
+// pose graph: STAND <-> SIT <-> LOAF <-> CURL / CURL_R
 static MePose hop(MePose from, MePose to) {
   if (from == to) return from;
   if (asleepPose(from) && asleepPose(to)) return to;  // turn over
-  if (from == POSE_SIT) return POSE_LOAF;
-  if (from == POSE_LOAF) return to == POSE_SIT ? POSE_SIT : POSE_CURL;
+  if (from == POSE_STAND) return POSE_SIT;
+  if (from == POSE_SIT) return to == POSE_STAND ? POSE_STAND : POSE_LOAF;
+  if (from == POSE_LOAF) return (to == POSE_SIT || to == POSE_STAND) ? POSE_SIT : POSE_CURL;
   return POSE_LOAF;  // from a curl
 }
 
@@ -106,8 +108,10 @@ int MeBrain::pickTransition(MePose to) {
 float MeBrain::weight(int c, const MeWorld& w, MePhase ph, uint32_t nowMs) const {
   const MeClipInfo& ci = ME_CLIPS[c];
   bool asleep = asleepPose(pose_);
-  // in-place clips only; the one exception is turning over while asleep (curl <-> curl_r)
-  if (ci.start != pose_ || (ci.end != pose_ && !(asleep && asleepPose(ci.end)))) return 0;
+  // in-place clips only; exceptions: turning over while asleep (curl <-> curl_r), and getting up
+  // on four legs for a trick when nobody asked her to stay put
+  bool standUp = ci.end == POSE_STAND && w.holdPose >= POSE_COUNT;
+  if (ci.start != pose_ || (ci.end != pose_ && !(asleep && asleepPose(ci.end)) && !standUp)) return 0;
   float wt = 0;
   switch (ci.group) {
     case G_IDLE: wt = 35; break;

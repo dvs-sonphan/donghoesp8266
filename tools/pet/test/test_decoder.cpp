@@ -57,6 +57,19 @@ int main(int argc, char** argv) {
   if (ME_PAL_BLOB.len != 512 || !dec.readAt(ME_PAL_BLOB.off, pb, 512)) return 1;
   for (int i = 0; i < 256; i++) pal[i] = pb[2 * i] | (pb[2 * i + 1] << 8);
 
+  static uint8_t sceneBuf[320 + ME_BUSH_W * ME_BUSH_H];
+  if (ME_SCENE_BLOB.len != 320 + ME_BUSH_W * ME_BUSH_H || !dec.readAt(ME_SCENE_BLOB.off, sceneBuf, ME_SCENE_BLOB.len)) {
+    fprintf(stderr, "scene blob\n");
+    return 1;
+  }
+  static MeScene scene;
+  scene.bgRow = sceneBuf;
+  scene.bush = sceneBuf + 320;
+  scene.bx = ME_BUSH_X, scene.by = ME_BUSH_Y, scene.bw = ME_BUSH_W, scene.bh = ME_BUSH_H;
+  scene.minY = ME_FAN_BAND_H;
+  dec.setScene(&scene);
+  dec.setSpriteBank(ME_SPRITES_BLOB.off, ME_SPRITES_BLOB.len);
+
   static Screen rest[POSE_COUNT], s;
   long frames = 0;
   for (int p = 0; p < POSE_COUNT; p++) {

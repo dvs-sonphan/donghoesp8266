@@ -43,7 +43,7 @@ def mirror(p):
 
 CURL_R = mirror(CURL)
 
-REST = {"SIT": SIT, "LOAF": LOAF, "CURL": CURL, "CURL_R": CURL_R}
+REST = {"SIT": SIT, "LOAF": LOAF, "CURL": CURL, "CURL_R": CURL_R}  # STAND is added below
 
 
 # --- helper: derive a pose from another --------------------------------------------
@@ -114,5 +114,110 @@ CURL_BREATH = v(CURL, bry=52, by=261)
 CURL_EAR = v(CURL, ear_l=-6)
 CURL_R_BREATH = mirror(CURL_BREATH)
 CURL_R_EAR = mirror(CURL_EAR)
+
+# --- standing / walking (front view: Mè paces left-right facing you, all four legs) -------
+STAND = v(SIT, bx=120, by=214, brx=64, bry=60,
+          slx=100, sly=244, plx=100, ply=304, srx=140, sry=244, prx=140, pry=304,
+          leg_w=35, paw_rx=19, paw_ry=10,
+          t0x=150, t0y=214, t1x=204, t1y=212, t2x=226, t2y=168, t3x=212, t3y=132, tail_w=17,
+          hx=120, hy=152, hind=1, hplx=78, hply=296, hprx=162, hpry=296)
+
+
+def stand_look(d, base=None):
+    """d = -1 looking/heading left, +1 right, 0 straight."""
+    return v(base or STAND, pdx=4.5 * d, tilt=-4 * d)
+
+
+def step(d, foot):
+    """Walking step heading d, diagonal gait: front paw `foot` ('l'/'r', viewer side) and the
+    opposite hind paw lifted, body sways over the planted pair."""
+    b = stand_look(d)
+    if foot == "l":
+        return v(b, plx=103, ply=292, sly=242, hpry=288, bx=118, hx=118, hy=151, t3x=206, t2x=220)
+    return v(b, prx=137, pry=292, sry=242, hply=288, bx=122, hx=122, hy=151, t3x=218, t2x=230)
+
+
+REST["STAND"] = STAND  # on four legs, between moving clips (walk, hop, jump...)
+
+# --- jumping: crouch, spring up, land ---------------------------------------------------
+CROUCH = v(SIT, by=246, bry=62, brx=86, hy=150, sly=262, sry=262, ear_l=4, ear_r=4, pw=8.5)
+HOP_LOW = v(STAND, by=226, bry=56, sly=256, sry=256, hy=166, ear_l=3, ear_r=3, pw=8.5,
+            hply=300, hpry=300)  # crouched on four legs, ready to spring
+
+
+def air(d=0):
+    """In the air, legs tucked (no ground shadow: drawn as a sprite lifted off the floor)."""
+    return v(stand_look(d), by=214, bry=60, ply=290, pry=290, plx=104, prx=136, sly=244, sry=244,
+             hply=284, hpry=284, hplx=84, hprx=156, hy=154, pw=9, ear_l=-6, ear_r=-6, shadow=0.0,
+             t0x=146, t0y=210, t1x=190, t1y=200, t2x=212, t2y=170, t3x=210, t3y=140)
+
+
+AIR = air(0)
+
+# --- purring "gừ gừ": happy eyes, kneading paws ("nhồi bột") -------------------------------
+PURR = v(SIT, happy=1, lid=1.0)
+KNEAD_L = v(PURR, ply=290, plx=96)
+KNEAD_R = v(PURR, pry=290, prx=144)
+
+# head shake (after a sneeze / water drop feeling)
+SHAKE_L = v(SIT, tilt=14, lid=0.8, ear_l=-5, ear_r=5)
+SHAKE_R = v(SIT, tilt=-14, lid=0.8, ear_l=5, ear_r=-5)
+
+# play bow: chest down, rump up behind, tail high
+BOW = v(STAND, by=226, bry=56, sly=270, sry=270, plx=88, prx=152, ply=304, pry=304, hy=196, pw=9.5,
+        ear_l=-6, ear_r=-6, t0x=150, t0y=196, t1x=196, t1y=170, t2x=214, t2y=120, t3x=198, t3y=100,
+        hply=290, hpry=290)
+
+def shift_x(p, dx):
+    return v(p, **{k: p[k] + dx for k in ("bx", "hx", "slx", "plx", "srx", "prx", "hplx", "hprx",
+                                         "t0x", "t1x", "t2x", "t3x")})
+
+
+# --- side view (profile, facing right; side=-1 faces left) -----------------------------------
+# She turns side-on to walk, trot, hop and leap across the room, all four legs visible.
+SIDE = v(STAND, side=1, hind=0, bx=110, by=230, brx=64, bry=40,
+         slx=150, sly=238, plx=152, ply=304, srx=160, sry=236, prx=166, pry=302,
+         hplx=68, hply=304, hprx=56, hpry=302, leg_w=25,
+         t0x=52, t0y=222, t1x=26, t1y=214, t2x=22, t2y=172, t3x=36, t3y=146, tail_w=15,
+         hx=184, hy=178, tilt=0, pdx=0, pdy=0, ear_l=0, ear_r=0, pw=5.5, lid=0.0)
+
+
+def side_gait(n, d=1, stride=1.0):
+    """Walking frame n (0..3) of the diagonal gait, facing d. stride > 1 for trotting."""
+    k = stride
+    W = [  # (near front, far front, near hind, far hind) paw x offsets, lifted paws
+        ((16, 0), (-12, 0), (-16, 0), (12, 0), 2),
+        ((0, -10), (4, 0), (0, -8), (-4, 0), 0),
+        ((-12, 0), (16, 0), (12, 0), (-16, 0), 2),
+        ((4, 0), (0, -10), (-4, 0), (0, -8), 0),
+    ][n % 4]
+    (nf, nfu), (ff, ffu), (nh, nhu), (fh, fhu), bob = W
+    p = v(SIDE, plx=152 + nf * k, ply=304 + nfu, slx=150 + nf * k * 0.3,
+          prx=166 + ff * k, pry=302 + ffu, srx=160 + ff * k * 0.3,
+          hplx=68 + nh * k, hply=304 + nhu, hprx=56 + fh * k, hpry=302 + fhu,
+          by=230 + bob, hy=178 + bob, t3x=36 + (4 if n % 2 else -4), t2x=22 + (2 if n % 2 else -2))
+    return v(shift_x(p, -12), side=d)
+
+
+SIDE_CROUCH = v(SIDE, by=244, bry=34, brx=60, hy=196, hx=180, sly=250, sry=248, plx=160, prx=172,
+                hplx=78, hprx=66, pw=8.5, ear_l=6, ear_r=6, t1y=230, t2x=16, t2y=210, t3x=24, t3y=186)
+SIDE_LEAP = v(SIDE, brx=70, bry=32, by=226, hx=188, hy=184, pw=8.5, ear_l=10, ear_r=10, shadow=0.0,
+              slx=164, sly=230, plx=204, ply=268, srx=170, sry=228, prx=212, pry=276,
+              hplx=40, hply=282, hprx=50, hpry=286,
+              t0x=50, t0y=220, t1x=34, t1y=206, t2x=26, t2y=188, t3x=32, t3y=172)
+
+
+
+SIDE_TUCK = v(SIDE_LEAP, brx=62, bry=36, plx=176, ply=274, prx=184, pry=270, hplx=70, hply=276, hprx=80,
+              hpry=272, slx=158, srx=164)  # paws gathered at the top of the arc
+SIDE_CROUCH, SIDE_LEAP, SIDE_TUCK = shift_x(SIDE_CROUCH, -12), shift_x(SIDE_LEAP, -18), shift_x(SIDE_TUCK, -16)
+
+
+SIDE = shift_x(SIDE, -12)  # after the poses above were derived from it
+
+
+def side(p, d):
+    return v(p, side=d)
+
 
 KEY = {k: val for k, val in dict(globals()).items() if k.isupper() and isinstance(val, dict)}

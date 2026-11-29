@@ -58,6 +58,8 @@ bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
   uint8_t pb[512];
   if (ME_PAL_BLOB.len != 512 || !dec_.readAt(ME_PAL_BLOB.off, pb, 512)) return false;
   for (int i = 0; i < 256; i++) pal_[i] = pb[2 * i] | (pb[2 * i + 1] << 8);
+  dec_.setSpriteBank(ME_SPRITES_BLOB.off, ME_SPRITES_BLOB.len);
+  dec_.setScene(&scene_);
   sink_.tft = tft_;
   sink_.pal = pal_;
   sink_.snd = &snd_;
@@ -231,7 +233,37 @@ uint32_t MePet::scaled(int ms) const {
   return ms;
 }
 
+bool MePet::loadScene() {
+  if (sceneBuf_) return true;
+  if (ME_SCENE_BLOB.len != 320u + ME_BUSH_W * ME_BUSH_H) return false;
+  sceneBuf_ = (uint8_t*)malloc(ME_SCENE_BLOB.len);
+  if (!sceneBuf_) return false;
+  if (!dec_.readAt(ME_SCENE_BLOB.off, sceneBuf_, ME_SCENE_BLOB.len)) {
+    freeScene();
+    return false;
+  }
+  scene_.bgRow = sceneBuf_;
+  scene_.bush = sceneBuf_ + 320;
+  scene_.bx = ME_BUSH_X;
+  scene_.by = ME_BUSH_Y;
+  scene_.bw = ME_BUSH_W;
+  scene_.bh = ME_BUSH_H;
+  scene_.minY = ME_FAN_BAND_H;
+  return true;
+}
+
+void MePet::freeScene() {
+  free(sceneBuf_);
+  sceneBuf_ = nullptr;
+  scene_.bgRow = scene_.bush = nullptr;  // sprite frames now fail cleanly (E_FORMAT)
+}
+
 void MePet::startClip(int c, uint32_t now) {
+  if (ME_CLIPS[c].sprite && !loadScene()) {
+    Serial.printf("[me] no heap for %s (free %u)\n", ME_CLIPS[c].name, ESP.getFreeHeap());
+    idleUntil_ = now + 5000;
+    return;
+  }
   if (!dec_.openClip(ME_CLIPS[c].blob.off, ME_CLIPS[c].blob.len)) {
     Serial.printf("[me] cannot open %s\n", ME_CLIPS[c].name);
     idleUntil_ = now + 5000;
@@ -249,6 +281,7 @@ void MePet::endClip(uint32_t now, bool drawn) {
   int c = clip_;
   clip_ = -1;
   dec_.closeClip();
+  freeScene();
   brain_.finished(c, now, world_);
   if (brain_.reactedToFan()) fanJustOnPending_ = false;
   idleUntil_ = now + brain_.gapMs(world_);
@@ -302,6 +335,7 @@ void MePet::update(uint32_t now) {
       int c = clip_;
       clip_ = -1;
       dec_.closeClip();
+      freeScene();
       brain_.finished(c, now, world_);  // take the end pose and redraw it cleanly
       drawRest();
       idleUntil_ = now + 3000;
@@ -407,9 +441,16 @@ bool MePet::act(const char* a, uint32_t now) {
     MeSnd snd;
   };
   static const Act ACTS[] = {
-      {"call", "sit_lookup", POSE_SIT, 120000, SND_TRILL},  {"pet", "sit_slowblink", POSE_SIT, 120000, SND_PURR},
+      {"call", "sit_lookup", POSE_SIT, 120000, SND_TRILL},  {"pet", "sit_purr", POSE_SIT, 120000, SND_NONE},
       {"feed", "sit_eat", POSE_SIT, 120000, SND_MEOW},      {"play", "sit_play", POSE_SIT, 120000, SND_MEW},
       {"sleep", "curl_breathe", POSE_CURL, 1200000, SND_YAWN}, {"wake", "sit_stretch", POSE_SIT, 120000, SND_MEW},
+      // standing tricks: she gets up, does it, then sits back down (hold SIT)
+      {"walk", "stand_walk", POSE_SIT, 60000, SND_MEW},     {"jump", "stand_jump", POSE_SIT, 60000, SND_NONE},
+      {"hop", "stand_hop", POSE_SIT, 60000, SND_MEW},       {"zoom", "stand_zoom", POSE_SIT, 60000, SND_NONE},
+      {"peek", "stand_peek", POSE_SIT, 60000, SND_NONE},    {"bow", "stand_bow", POSE_SIT, 60000, SND_NONE},
+      {"purr", "sit_purr", POSE_SIT, 120000, SND_NONE},     {"butterfly", "sit_butterfly", POSE_SIT, 60000, SND_NONE},
+      {"leap", "stand_leap", POSE_SIT, 60000, SND_NONE},    {"cross", "stand_cross", POSE_SIT, 60000, SND_NONE},
+      {"pounce", "stand_pounce", POSE_SIT, 60000, SND_NONE},
   };
   if (strcmp(a, "free") == 0) {  // back to her own routine
     world_.holdPose = POSE_COUNT;
@@ -418,11 +459,19 @@ bool MePet::act(const char* a, uint32_t now) {
   for (const Act& x : ACTS) {
     if (strcmp(a, x.name) != 0) continue;
     if (!request(clipIndex(x.clip), now, x.hold, x.holdMs)) return false;
-    if (cfg_.sound) snd_.play(x.snd, now);  // she answers right away (sound off = silent)
+    if (cfg_.sound && x.snd != SND_NONE) snd_.play(x.snd, now);  // she answers right away
     Serial.printf("[me] act %s\n", a);
     return true;
   }
   return false;
+}
+
+bool MePet::twitch(uint32_t now) {
+  if (!ok_ || !asleep()) return false;
+  uint8_t h = world_.holdPose;
+  uint32_t left = (h != POSE_COUNT && (int32_t)(holdUntil_ - now) > 0) ? holdUntil_ - now : 0;
+  return request(clipIndex(brain_.pose() == POSE_CURL_R ? "curlr_ear" : "curl_ear"), now,
+                 left ? h : POSE_COUNT, left);
 }
 
 void MePet::setFanMode(int speed, uint32_t now) {
@@ -467,6 +516,11 @@ void MePet::clipSound(int c, uint32_t now) {
       {"sit_fan_watch", SND_MEW, 400, 0, 1, 60},     {"sit_lookup", SND_MEOW, 1200, 0, 1, 35},
       {"sit_tilt", SND_MEW, 600, 0, 1, 25},          {"sit_slowblink", SND_PURR, 200, 0, 1, 50},
       {"loaf_slowblink", SND_PURR, 200, 0, 1, 50},   {"curl_breathe", SND_PURR, 300, 0, 1, 30},
+      {"sit_purr", SND_PURR, 300, 1800, 2, 0},       {"stand_jump", SND_SURPRISE, 380, 0, 1, 0},
+      {"stand_zoom", SND_TRILL, 100, 0, 1, 0},       {"stand_hop", SND_MEW, 150, 0, 1, 50},
+      {"stand_peek", SND_MEW, 3400, 0, 1, 0},        {"stand_bow", SND_MEW, 500, 0, 1, 0},
+      {"sit_butterfly", SND_MEW, 1300, 0, 1, 40},    {"stand_leap", SND_TRILL, 100, 0, 1, 0},
+      {"stand_cross", SND_MEW, 5600, 0, 1, 50},      {"stand_pounce", SND_SURPRISE, 1250, 0, 1, 0},
   };
   if (!cfg_.sound || quiet()) return;
   const char* n = ME_CLIPS[c].name;
