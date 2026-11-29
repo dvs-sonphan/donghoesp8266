@@ -195,7 +195,7 @@ Công cụ đo đã có sẵn trong firmware:
 - [x] Boot: đã boot nhiều lần qua RTS; reset reason được in. [ ] **Boot nguội (rút nguồn cắm lại)** còn lỗi `boot mode:(2,7)` khi D4 (DHT) bị kéo thấp lúc cấp nguồn → cần **điện trở 10 kΩ kéo D4 lên 3V3** (phần cứng).
 - [x] Mè chạy liên tục, không kẹt state (884 s trên thiết bị + mô phỏng host 7 ngày).
 - [ ] Chuyển ngày/đêm: đã mô phỏng trên host (7 ngày); chưa quan sát thật qua 22:00/06:00.
-- [ ] DHT21 mất kết nối: logic NaN đã có và đã test host; chưa rút dây thật.
+- [x] DHT21 mất kết nối: đã xảy ra thật sau khi cắm lại USB (mọi lần đọc trả NaN) → quạt chuyển sang dữ liệu thời tiết (HI 33.5 → số 2), Mè chạy bình thường, heap 29 032 B, không treo.
 - [ ] Wi-Fi mất rồi có lại: chưa (cần tắt router/AP).
 - [x] Web server khi Mè animation: OK (§5).
 - [x] Báo thức chiếm màn hình, `stop_alarm` trả về Mè: đã kiểm (phiên trước).
