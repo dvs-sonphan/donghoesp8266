@@ -3,3 +3,11 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+backup/
+# build/test output of tools/pet
+tools/pet/.out/
+__pycache__/
+# personal device data (uploadfs reads them from data/, keep local only)
+data/location.json
+data/alarms.json
+.claude/settings.local.json

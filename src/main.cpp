@@ -23,6 +23,7 @@ using fs::Dir;
 #include <ESP8266WebServer.h>
 #include <LittleFS.h>
 #include "LunarDate.h"
+#include "me/MePet.h"
 
 
 // --- CONFIG ---
@@ -45,7 +46,7 @@ LocationConfig locConfig;
 TFT_eSPI tft = TFT_eSPI(); 
 DHT dht(DHTPIN, DHTTYPE);
 WiFiUDP ntpUDP;
-NTPClient timeClient(ntpUDP, "pool.ntp.org", 7*3600); 
+NTPClient timeClient(ntpUDP, "time.google.com", 7*3600); 
 vn_lunar lunarInfo;
 ESP8266WebServer server(80);
 
@@ -92,6 +93,29 @@ bool ringingAlarmSound = true;
 String lastTriggeredMinute = ""; // Lưu phút bị báo động để chống kêu kép
 bool confirmationBeepPending = false;
 unsigned long confirmationBeepEndTime = 0;
+
+// --- MÈ (mèo ảo) ---
+// Màn hình mặc định là Mè. Nhấn nút: xem đồng hồ 20 giây rồi quay lại Mè.
+// Báo thức vẫn hiện màn hình báo thức như cũ. Giữ nút 10 giây: reset Wi-Fi.
+MePet me;
+enum ScreenMode { SCREEN_ME, SCREEN_CLOCK };
+ScreenMode screenMode = SCREEN_CLOCK;       // SCREEN_ME sau khi khởi động xong (nếu có me.pak)
+unsigned long clockScreenUntil = 0;
+const unsigned long CLOCK_SCREEN_MS = 20000;
+const unsigned long WIFI_RESET_HOLD_MS = 10000;
+int currentHum = -1;                         // độ ẩm ngoài trời (open-meteo), -1 = chưa có
+float roomTemp = NAN, roomHum = NAN;         // DHT21 trong phòng
+int lowBatteryCount = 0;
+
+// Đèn nền: chân BLK của màn hình nối vào D6 (GPIO12), PWM
+#define BACKLIGHT_PIN 12
+int backlightPct = -1;
+void setBacklight(int pct) {
+  if (pct == backlightPct) return;
+  backlightPct = pct;
+  analogWrite(BACKLIGHT_PIN, pct >= 100 ? 255 : pct * 255 / 100);
+}
+bool clockVisible() { return screenMode == SCREEN_CLOCK && !isAlarmRinging; }
 
 // Button Debounce
 bool lastButtonState = HIGH; // PULLUP -> HIGH là nhả, LOW là nhấn
@@ -289,9 +313,14 @@ function saveAlarms() {
 </body>
 </html>)rawliteral";
 
+// Body JSON lớn hơn mức này bị từ chối (5 báo thức ~0.6 KB): tránh cạn heap (~29 KB trống).
+const size_t MAX_POST_BODY = 3072;
+
 // --- LITTLEFS CONFIGURATION ---
 void saveAlarmConfig() {
-  File f = LittleFS.open("/alarms.json", "w");
+  // Ghi file tạm rồi rename (lfs_rename thay thế nguyên tử) -> mất điện giữa chừng
+  // không làm hỏng alarms.json.
+  File f = LittleFS.open("/alarms.tmp", "w");
   if (f) {
     JsonDocument doc;
     for (int i=0; i<alarmCount; i++) {
@@ -302,9 +331,12 @@ void saveAlarmConfig() {
         obj["enabled"] = alarmsList[i].enabled;
         obj["sound"] = alarmsList[i].sound;
     }
-    serializeJson(doc, f);
+    size_t n = serializeJson(doc, f);
     f.close();
-    Serial.println("Alarms saved to LittleFS");
+    if (n > 0 && LittleFS.rename("/alarms.tmp", "/alarms.json"))
+      Serial.println("Alarms saved to LittleFS");
+    else
+      Serial.println("Failed to write alarms");
   } else {
     Serial.println("Failed to open file for writing alarms");
   }
@@ -337,15 +369,18 @@ void loadAlarmConfig() {
 }
 
 void saveLocationConfig() {
-  File f = LittleFS.open("/location.json", "w");
+  File f = LittleFS.open("/location.tmp", "w");
   if (f) {
     JsonDocument doc;
     doc["city"] = locConfig.city;
     doc["lat"] = locConfig.lat;
     doc["lon"] = locConfig.lon;
-    serializeJson(doc, f);
+    size_t n = serializeJson(doc, f);
     f.close();
-    Serial.println("Location saved to LittleFS");
+    if (n > 0 && LittleFS.rename("/location.tmp", "/location.json"))
+      Serial.println("Location saved to LittleFS");
+    else
+      Serial.println("Failed to write location");
   }
 }
 
@@ -584,15 +619,17 @@ void fetchWeather() {
     Serial.println("Fetching weather for " + locConfig.city + "...");
     
     // Tạo URL Động từ Tọa độ
-    String weatherURL = "https://api.open-meteo.com/v1/forecast?latitude=" + String(locConfig.lat, 4) + "&longitude=" + String(locConfig.lon, 4) + "&daily=weather_code,temperature_2m_max,temperature_2m_min&current=temperature_2m,weather_code,is_day&timezone=auto&forecast_days=3";
+    // HTTP thường (không TLS): BearSSL cần ~25 KB heap, không còn đủ khi chạy Mè -> treo WiFi.
+    // Dữ liệu thời tiết công khai, không có thông tin bí mật.
+    String weatherURL = "http://api.open-meteo.com/v1/forecast?latitude=" + String(locConfig.lat, 4) + "&longitude=" + String(locConfig.lon, 4) + "&daily=weather_code,temperature_2m_max,temperature_2m_min&current=temperature_2m,relative_humidity_2m,weather_code,is_day&timezone=auto&forecast_days=3";
     
-    std::unique_ptr<BearSSL::WiFiClientSecure>client(new BearSSL::WiFiClientSecure);
-    client->setInsecure();
+    Serial.printf("Heap before weather: %u (max block %u)\n", ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
+    WiFiClient client;
     HTTPClient http;
     // Increased timeout
     http.setTimeout(10000);
 
-    if (http.begin(*client, weatherURL)) {
+    if (http.begin(client, weatherURL)) {
       int httpCode = http.GET();
       Serial.print("HTTP Code: "); Serial.println(httpCode);
 
@@ -604,6 +641,7 @@ void fetchWeather() {
            
            JsonDocument filter;
            filter["current"]["temperature_2m"] = true;
+           filter["current"]["relative_humidity_2m"] = true;
            filter["current"]["weather_code"] = true;
            filter["current"]["is_day"] = true;
            filter["daily"]["weather_code"] = true;
@@ -615,6 +653,7 @@ void fetchWeather() {
            
            if (!error) {
              currentTemp = doc["current"]["temperature_2m"];
+             currentHum = doc["current"]["relative_humidity_2m"] | -1;
              currentCode = doc["current"]["weather_code"];
              isDay = doc["current"]["is_day"];
              
@@ -705,7 +744,7 @@ void drawMiddleInfo() {
   
   // Format dd/mm/yyyy
   char dateNumBuf[20];
-  sprintf(dateNumBuf, "%02d/%02d/%04d", ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
+  snprintf(dateNumBuf, sizeof(dateNumBuf), "%02d/%02d/%04d", ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
   
   String dateStr = dayStr + ", " + String(dateNumBuf);
   
@@ -751,8 +790,40 @@ void drawMiddleInfo() {
 
 }
 
+// Đồng bộ NTP không chặn hoạt hình: NTPClient::update() gọi mỗi giây sẽ chờ tới 1 s
+// mỗi lần khi gói NTP bị mất (và thử lại liên tục). Ở đây: 1 lần/giờ khi đã có giờ,
+// 15 s/lần khi chưa có, và không bao giờ giữa một clip của Mè.
+// pool.ntp.org chỉ trả lời ~2/5 gói trên mạng này (đo 2026-11-29); xoay vòng server.
+static const char* const NTP_SERVERS[] = {"time.google.com", "asia.pool.ntp.org",
+                                          "time.cloudflare.com", "pool.ntp.org"};
+static uint8_t ntpServer = 0;
+
+bool ntpTry() {
+  unsigned long t0 = millis();
+  bool ok = timeClient.forceUpdate();
+  Serial.printf("NTP %s %s (%lu ms)\n", NTP_SERVERS[ntpServer], ok ? "synced" : "failed",
+                millis() - t0);
+  if (!ok) {
+    ntpServer = (ntpServer + 1) % (sizeof(NTP_SERVERS) / sizeof(NTP_SERVERS[0]));
+    timeClient.setPoolServerName(NTP_SERVERS[ntpServer]);
+  }
+  return ok;
+}
+
+void maintainNtp() {
+  static unsigned long lastTry = 0;
+  static bool tried = false;
+  unsigned long now = millis();
+  unsigned long every = timeClient.isTimeSet() ? 3600000UL : 15000UL;
+  if (tried && now - lastTry < every) return;
+  if (screenMode == SCREEN_ME && me.busy()) return;
+  tried = true;
+  lastTry = now;
+  ntpTry();
+}
+
 void updateClock() {
-  timeClient.update();
+  maintainNtp();
   int h = timeClient.getHours();
   int m = timeClient.getMinutes();
   
@@ -772,10 +843,10 @@ void updateClock() {
       char dateBuf[12];
       time_t rawtime = timeClient.getEpochTime();
       struct tm * ti = localtime(&rawtime);
-      sprintf(dateBuf, "%04d-%02d-%02d", ti->tm_year + 1900, ti->tm_mon + 1, ti->tm_mday);
+      snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d", ti->tm_year + 1900, ti->tm_mon + 1, ti->tm_mday);
       String currentDateStr = String(dateBuf);
       
-      if (!isAlarmRinging && !needScreenRefresh) {
+      if (clockVisible() && !needScreenRefresh) {
           // Dời vùng xóa width chỉ còn 180px để không chém vào Lịch Âm nằm bên phải màn hình
           tft.fillRect(0, 115, 180, 65, COLOR_BG); 
           
@@ -795,6 +866,7 @@ void updateClock() {
           // Use alarmCheckTimeStr for 24-hour logic matching!
           if (alarmsList[i].enabled && alarmCheckTimeStr == alarmsList[i].time && currentDateStr == alarmsList[i].date && alarmCheckTimeStr != lastTriggeredMinute) {
               if (!isAlarmRinging) {
+                  me.hide(millis()); // Mè nhường màn hình cho báo thức
                   isAlarmRinging = true;
                   lastTriggeredMinute = alarmCheckTimeStr; // Chống lặp trong cùng 1 phút
                   
@@ -833,7 +905,7 @@ void updateClock() {
 
       lastTimeStr = tStr;
       
-      if (h == 0 && m == 0) drawMiddleInfo(); // Update date at midnight
+      if (h == 0 && m == 0 && clockVisible()) drawMiddleInfo(); // Update date at midnight
   }
 }
 
@@ -849,10 +921,24 @@ void updateGauges() {
   Serial.print(h);
   Serial.println("%");
   
+  roomTemp = t;
+  roomHum = h;
+  // Quạt của Mè: nhiệt độ + độ ẩm trong phòng; nếu DHT hỏng thì dùng thời tiết ngoài trời
+  if (!isnan(t) && !isnan(h)) me.climate(t, h, millis());
+  else if (weatherLoaded && currentHum >= 0) me.climate((float)currentTemp, (float)currentHum, millis());
+  else me.climate(NAN, NAN, millis());
+
   if(isnan(t)) {
       Serial.println("DHT Read Failed! Lỗi đọc cảm biến (Kiểm tra dây)");
-      return;
   }
+  
+  // --- Pin: Mè buồn ngủ khi pin yếu kéo dài (chỉ khi điện áp hợp lý: có pin thật) ---
+  {
+      float v = analogRead(A0) * (4.36 / 1023.0);
+      if (v > 3.0 && v < 3.4) lowBatteryCount++; else lowBatteryCount = 0;
+      me.setBatteryLow(lowBatteryCount >= 5);
+  }
+  if (isnan(t) || !clockVisible()) return;
   
   // Only redraw if values changed significantly
   if (abs(t - lastRenderedTemp) < 0.1 && abs(h - lastRenderedHum) < 1.0) {
@@ -898,6 +984,8 @@ void updateGauges() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.printf("\n[sys] boot, reset: %s, core %s, sdk %s\n", ESP.getResetReason().c_str(),
+                ESP.getCoreVersion().c_str(), ESP.getSdkVersion());
 
   // Kích hoạt Software & Hardware Watchdog (Tối đa 1.5 - 3.2s)
   ESP.wdtEnable(WDTO_8S); 
@@ -924,6 +1012,14 @@ void setup() {
   tft.init();
   tft.setRotation(2); // 180
   tft.fillScreen(COLOR_BG);
+
+  // Đèn nền PWM trên D6 (sau tft.init vì SPI.begin() chiếm GPIO12 làm MISO)
+  analogWriteRange(255);
+  analogWriteFreq(1000);
+  pinMode(BACKLIGHT_PIN, OUTPUT);
+  setBacklight(100);
+
+  me.begin(tft, RANDOM_REG32);
   
   dht.begin();
   setup_wifi();
@@ -935,14 +1031,10 @@ void setup() {
   // Wait for NTP Sync
   tft.drawString("Syncing Time...", 120, 180, 4);
   Serial.print("Syncing Time");
-  int retry = 0;
-  while(!timeClient.update() && retry < 20) {
-      timeClient.forceUpdate();
-      delay(500);
-      Serial.print(".");
-      retry++;
-  }
-  Serial.println(" OK");
+  Serial.println();
+  // Mỗi lần thử chờ tối đa 1 s; sau 8 lần (2 vòng server) thì chạy tiếp,
+  // maintainNtp() sẽ thử lại mỗi 15 s.
+  for (int retry = 0; retry < 8 && !ntpTry(); retry++) delay(200);
   fetchWeather();
   
   tft.fillScreen(COLOR_BG);
@@ -977,7 +1069,7 @@ void setup() {
   });
 
   server.on("/api/alarms", HTTP_POST, [](){
-      if (server.hasArg("plain")) {
+      if (server.hasArg("plain") && server.arg("plain").length() <= MAX_POST_BODY) {
           JsonDocument doc;
           DeserializationError err = deserializeJson(doc, server.arg("plain"));
           if (!err) {
@@ -1015,7 +1107,7 @@ void setup() {
   });
 
   server.on("/api/location", HTTP_POST, [](){
-      if (server.hasArg("plain")) {
+      if (server.hasArg("plain") && server.arg("plain").length() <= MAX_POST_BODY) {
           JsonDocument doc;
           DeserializationError err = deserializeJson(doc, server.arg("plain"));
           if (!err) {
@@ -1053,9 +1145,96 @@ void setup() {
 
   updateClock(); // Initial draw
   updateGauges();
+
+  if (me.ok()) {
+    screenMode = SCREEN_ME;
+    me.show(millis());
+  }
 }
 
+// Cập nhật giờ cho Mè + độ sáng đèn nền theo giờ trong ngày
+void updateMeTimeAndBacklight() {
+  bool valid = timeClient.isTimeSet() && timeClient.getEpochTime() > 1700000000UL;
+  int h = timeClient.getHours(), m = timeClient.getMinutes();
+  uint16_t yday = 0;
+  if (valid) {
+    time_t raw = timeClient.getEpochTime();
+    yday = localtime(&raw)->tm_yday;
+  }
+  me.setTime(valid, h * 60 + m, yday);
+  int pct = 100;
+  if (screenMode == SCREEN_ME && !isAlarmRinging && valid) {
+    if (h >= 22 || h < 6) pct = 10;        // đêm
+    else if (h >= 18) pct = 50;            // tối
+  }
+  setBacklight(pct);
+}
+
+void showClockScreen() {
+  me.hide(millis());
+  screenMode = SCREEN_CLOCK;
+  clockScreenUntil = millis() + CLOCK_SCREEN_MS;
+  needScreenRefresh = true;
+}
+
+void showMeScreen() {
+  screenMode = SCREEN_ME;
+  if (!isAlarmRinging) me.show(millis());
+}
+
+// Nhấn nhanh: tắt báo thức nếu đang kêu; nếu không: Mè <-> đồng hồ
+void onShortPress() {
+  if (isAlarmRinging) {
+      Serial.println("Short click detected: Snoozing alarm!");
+      isAlarmRinging = false;
+      digitalWrite(BUZZER_PIN, LOW);
+      needScreenRefresh = true;
+  } else if (me.ok()) {
+      if (screenMode == SCREEN_ME) showClockScreen();
+      else showMeScreen();
+      Serial.printf("Screen -> %s\n", screenMode == SCREEN_ME ? "ME" : "CLOCK");
+  }
+}
+
+// --- Đo tài nguyên (checklist docs/me_esp8266_resource_audit_checklist.md) ---
+// "sys" qua Serial, và tự in mỗi 10 phút để soak test dài không cần gõ lệnh.
+uint32_t loopMaxUs = 0, loopCount = 0, loopOver50ms = 0;
+uint32_t heapMin = 0xFFFFFFFF;
+
+void printSys(const char* why) {
+  FSInfo fs;
+  bool fsOk = LittleFS.info(fs);
+  uint32_t heap = ESP.getFreeHeap();
+  Serial.printf("[sys] %s up %lus heap %u (min %u) maxblk %u frag %u%% stack %u "
+                "loop max %lu us n %lu >50ms %lu cpu %u rssi %d ntp %d fs %u/%u sketch %u free %u\n",
+                why, millis() / 1000, heap, heapMin, ESP.getMaxFreeBlockSize(),
+                ESP.getHeapFragmentation(), ESP.getFreeContStack(), (unsigned long)loopMaxUs,
+                (unsigned long)loopCount, (unsigned long)loopOver50ms, ESP.getCpuFreqMHz(),
+                WiFi.RSSI(), timeClient.isTimeSet() ? 1 : 0, fsOk ? (unsigned)fs.usedBytes : 0,
+                fsOk ? (unsigned)fs.totalBytes : 0, ESP.getSketchSize(), ESP.getFreeSketchSpace());
+  loopMaxUs = 0;
+  loopCount = 0;
+  loopOver50ms = 0;
+}
+
+void loopBody();
 void loop() {
+  uint32_t t0 = micros();
+  loopBody();
+  uint32_t dt = micros() - t0;
+  if (dt > loopMaxUs) loopMaxUs = dt;
+  if (dt > 50000) loopOver50ms++;
+  loopCount++;
+  uint32_t heap = ESP.getFreeHeap();
+  if (heap < heapMin) heapMin = heap;
+  static uint32_t lastSys = 0;
+  if (millis() - lastSys >= 600000UL) {
+    lastSys = millis();
+    printSys("periodic");
+  }
+}
+
+void loopBody() {
   // Reset Watchdog Timer để bo mạch không bị restart khi code đứng im
   ESP.wdtFeed(); 
 
@@ -1068,7 +1247,7 @@ void loop() {
   static bool wasDisconnected = false;
   if (now - lastWifiCheck > 2000) {
       if (WiFi.status() != WL_CONNECTED) {
-          if (!wasDisconnected && !isAlarmRinging) {
+          if (!wasDisconnected && clockVisible()) {
               // Vừa rớt mạng, in thông báo ra đáy màn hình
               tft.setTextDatum(BC_DATUM); // Cạnh Bottom Center
               tft.setTextColor(TFT_RED, COLOR_BG);
@@ -1083,7 +1262,7 @@ void loop() {
       } else {
           if (wasDisconnected) {
               // Có mạng trở lại, xóa thông báo bằng nền đen
-              tft.fillRect(0, 300, 240, 20, COLOR_BG); 
+              if (clockVisible()) tft.fillRect(0, 300, 240, 20, COLOR_BG); 
               wasDisconnected = false;
               // Nếu bạn muốn ép update thời tiết ngay lập tức, bật lại dòng này:
               // lastWeatherUpdate = 0; 
@@ -1093,8 +1272,8 @@ void loop() {
   }
 
   // Xử lý nút nhấn MỘT NÚT DUY NHẤT (D3 / FLASH):
-  // - Nhấn nhả nhanh: Tắt chuông báo thức
-  // - Nhấn giữ 3 giây: Đặt lại Wi-Fi
+  // - Nhấn nhả nhanh: Tắt chuông báo thức; nếu không có báo thức: Mè <-> đồng hồ (20 giây)
+  // - Nhấn giữ 10 giây: Đặt lại Wi-Fi
   static unsigned long btnPressTime = 0;
   static bool btnIsPressed = false;
   static bool longPressHandled = false;
@@ -1105,10 +1284,12 @@ void loop() {
           btnPressTime = millis();
           longPressHandled = false;
       } else {
-          // Đang nhấn giữ, kiểm tra xem đã qua 3 giây chưa
-          if (!longPressHandled && (millis() - btnPressTime > 3000)) {
+          // Đang nhấn giữ, kiểm tra xem đã qua 10 giây chưa
+          if (!longPressHandled && (millis() - btnPressTime > WIFI_RESET_HOLD_MS)) {
               longPressHandled = true;
               Serial.println("Long press detected: Resetting WiFi...");
+              me.hide(millis());
+              setBacklight(100);
               tft.fillScreen(COLOR_BG);
               tft.setTextColor(TFT_WHITE, COLOR_BG);
               tft.setTextDatum(MC_DATUM);
@@ -1126,16 +1307,37 @@ void loop() {
           btnIsPressed = false;
           // Phát hiện người dùng đã nhả ngón tay
           unsigned long pressDuration = millis() - btnPressTime;
-          if (!longPressHandled && pressDuration > 50 && pressDuration < 3000) {
+          if (!longPressHandled && pressDuration > 50 && pressDuration < WIFI_RESET_HOLD_MS) {
               // Đây là một cú click ngắn hợp lệ (chống dội > 50ms và không phải nhấn giữ)
-              if (isAlarmRinging) {
-                  Serial.println("Short click detected: Snoozing alarm!");
-                  isAlarmRinging = false;
-                  digitalWrite(BUZZER_PIN, LOW);
-                  needScreenRefresh = true;
-              }
+              onShortPress();
           }
       }
+  }
+
+  // Hết 20 giây xem đồng hồ -> quay lại Mè
+  if (screenMode == SCREEN_CLOCK && me.ok() && !isAlarmRinging && (long)(now - clockScreenUntil) >= 0) {
+      showMeScreen();
+  }
+
+  // Lệnh debug qua Serial: "me stat", "me play sit_breeze_L", "me fan 2", "me model 1"
+  static String serialLine;
+  while (Serial.available()) {
+      char ch = Serial.read();
+      if (ch == '\n' || ch == '\r') {
+          serialLine.trim();
+          if (serialLine.startsWith("me")) me.command(serialLine, millis());
+          else if (serialLine == "btn") onShortPress();  // giả lập nhấn nút (kiểm thử)
+          else if (serialLine == "sys") printSys("cmd");
+          serialLine = "";
+      } else if (serialLine.length() < 64) {
+          serialLine += ch;
+      }
+  }
+
+  static unsigned long lastMeTime = 0;
+  if (now - lastMeTime > 1000) {
+      updateMeTimeAndBacklight();
+      lastMeTime = now;
   }
 
   if (now - lastTimeUpdate > 1000 && !isAlarmRinging) {
@@ -1143,21 +1345,24 @@ void loop() {
     lastTimeUpdate = now;
   }
 
-  if (now - lastSensorUpdate > 3000 && !isAlarmRinging) {
+  if (now - lastSensorUpdate > 3000) { // đọc cảm biến cả khi đang báo thức / màn Mè (quạt của Mè)
     updateGauges();
     lastSensorUpdate = now;
   }
   
-  if (now - lastWeatherUpdate > 30 * 60 * 1000 && !isAlarmRinging) {
+  // Lấy thời tiết (chặn tới ~10 s): chỉ khi Mè không đang diễn một clip
+  if (now - lastWeatherUpdate > 30 * 60 * 1000 && !isAlarmRinging && !me.busy()) {
      fetchWeather();
-     drawForecastTop();
-     drawMiddleInfo();
+     if (clockVisible()) {
+         drawForecastTop();
+         drawMiddleInfo();
+     }
      lastWeatherUpdate = now;
   }
   
   // Xác nhận lưu tiếng Beep
   if (confirmationBeepPending) {
-      if (now < confirmationBeepEndTime) {
+      if ((long)(now - confirmationBeepEndTime) < 0) {
           digitalWrite(BUZZER_PIN, HIGH);
       } else {
           digitalWrite(BUZZER_PIN, LOW);
@@ -1166,7 +1371,7 @@ void loop() {
   }
   // Xử lý còi báo động non-blocking (Kêu nhịp điệu từ chậm đến siêu nhanh)
   else if (isAlarmRinging) {
-      if (now > alarmStopTimeout) {
+      if ((long)(now - alarmStopTimeout) > 0) {
           isAlarmRinging = false;
           digitalWrite(BUZZER_PIN, LOW); // Hết giờ tự tắt
           needScreenRefresh = true;
@@ -1191,6 +1396,10 @@ void loop() {
       digitalWrite(BUZZER_PIN, LOW); // Đảm bảo còi tắt
   }
   
+  if (needScreenRefresh && screenMode == SCREEN_ME && me.ok() && !isAlarmRinging) {
+      needScreenRefresh = false;  // hết báo thức / đổi vị trí: vẽ lại Mè
+      me.show(millis());
+  }
   if (needScreenRefresh) {
       needScreenRefresh = false;
       tft.fillScreen(COLOR_BG);
@@ -1208,4 +1417,7 @@ void loop() {
       drawMiddleInfo();
       updateGauges();
   }
+
+  // Mè: vẽ khung hình kế tiếp (quạt + mèo) khi đang ở màn hình Mè
+  if (screenMode == SCREEN_ME && !isAlarmRinging) me.update(millis());
 }

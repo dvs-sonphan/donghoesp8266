@@ -1,0 +1,333 @@
+#include "MePet.h"
+
+// ---------------------------------------------------------------- I/O glue
+bool MePet::FsSource::seek(uint32_t p) {
+  if (p == pos) return true;
+  if (!f.seek(p, SeekSet)) return false;
+  pos = p;
+  return true;
+}
+
+int MePet::FsSource::read(uint8_t* buf, int n) {
+  int r = f.read(buf, n);
+  pos = r > 0 ? pos + r : 0xFFFFFFFF;
+  return r;
+}
+
+void MePet::TftSink::beginRect(int x, int y, int w, int h) {
+  swap = tft->getSwapBytes();
+  tft->setSwapBytes(true);  // palette holds native RGB565 values
+  tft->startWrite();
+  tft->setAddrWindow(x, y, w, h);
+}
+
+void MePet::TftSink::row(const uint8_t* idx, int w) {
+  for (int i = 0; i < w; i++) line[i] = pal[idx[i]];
+  tft->pushPixels(line, w);
+}
+
+void MePet::TftSink::endRect() {
+  tft->endWrite();
+  tft->setSwapBytes(swap);
+}
+
+// ---------------------------------------------------------------- setup
+bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
+  tft_ = &tft;
+  ok_ = false;
+  src_.f = LittleFS.open(ME_PAK_PATH, "r");
+  if (!src_.f) {
+    Serial.println(F("[me] " ME_PAK_PATH " missing -> clock only (run: pio run -t uploadfs)"));
+    return false;
+  }
+  dec_.begin(&src_);
+  char hdr[ME_PAK_HEADER];
+  if (src_.f.size() != ME_PAK_SIZE || !dec_.readAt(0, hdr, ME_PAK_HEADER) || memcmp(hdr, "MEPK", 4) != 0 ||
+      memcmp(hdr + 4, ME_ASSET_VERSION, 16) != 0) {
+    Serial.printf("[me] me.pak does not match firmware (want %s, size %u) -> clock only\n", ME_ASSET_VERSION,
+                  (unsigned)ME_PAK_SIZE);
+    src_.f.close();
+    return false;
+  }
+  uint8_t pb[512];
+  if (ME_PAL_BLOB.len != 512 || !dec_.readAt(ME_PAL_BLOB.off, pb, 512)) return false;
+  for (int i = 0; i < 256; i++) pal_[i] = pb[2 * i] | (pb[2 * i + 1] << 8);
+  sink_.tft = tft_;
+  sink_.pal = pal_;
+  brain_.begin(seed, POSE_SIT);
+  fanOk_ = loadFan(0);
+  ok_ = true;
+  Serial.printf("[me] assets %s OK, %d clips, fan '%s' %s, heap %u\n", ME_ASSET_VERSION, ME_CLIP_COUNT,
+                ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_], fanOk_ ? "OK" : "FAILED", ESP.getFreeHeap());
+  return true;
+}
+
+// ---------------------------------------------------------------- inputs
+void MePet::climate(float tC, float rh, uint32_t now) {
+  uint8_t s = fanCtl_.update(tC, rh, now);
+  world_.hot = fanCtl_.valid() && fanCtl_.heatIndex() >= 35.0f;
+  if (forcedSpeed_ < 0) setFanSpeed(s, now);
+}
+
+void MePet::setTime(bool valid, uint16_t minuteOfDay, uint16_t dayOfYear) {
+  world_.timeValid = valid;
+  world_.minuteOfDay = minuteOfDay;
+  world_.dayOfYear = dayOfYear;
+  int model = forcedModel_ >= 0 ? forcedModel_ : (valid ? dayOfYear % ME_FAN_COUNT : 0);
+  if (ok_ && model != fanModel_) {  // a new day, a new fan
+    fanOk_ = loadFan(model);
+    if (visible_ && fanOk_) drawFan(0), drawFan(1 + fanSpeed_), drawFan(headFrame());
+  }
+}
+
+// ---------------------------------------------------------------- fan
+bool MePet::loadFan(int model) {
+  fanModel_ = model;
+  const MeBlob& b = ME_FAN_BLOB[model];
+  uint8_t h[48];
+  if (!dec_.readAt(b.off, h, 48) || memcmp(h, "MEF1", 4) != 0) return false;
+  const uint8_t* p = h + 4;
+  auto u16 = [&](int i) { return (uint16_t)(p[2 * i] | (p[2 * i + 1] << 8)); };
+  fh_.nframes = u16(0);
+  fh_.nangles = u16(1);
+  for (int i = 0; i < 4; i++) {
+    fh_.nph[i] = u16(2 + i);
+    fh_.ms[i] = u16(6 + i);
+    fh_.ind[i] = u16(10 + i);
+    fh_.head[i] = u16(14 + i);
+  }
+  fh_.wdir = (int8_t)h[40];
+  memcpy(fh_.aim, h + 41, 7);
+  uint32_t per = fh_.nph[0] + fh_.nph[1] + fh_.nph[2] + fh_.nph[3];
+  if (fh_.nframes > MAX_FAN_FRAMES || fh_.nangles == 0 || fh_.nangles > 7 || fh_.nframes != 5 + fh_.nangles * per)
+    return false;
+  for (int i = 0; i < 4; i++)
+    if (fh_.nph[i] == 0) return false;
+  uint32_t off = b.off + 48;
+  for (int i = 0; i < fh_.nframes; i++) {
+    int32_t sz = dec_.recordSize(off);
+    if (sz <= 0) return false;
+    fanOff_[i] = off;
+    off += sz;
+  }
+  if (off != b.off + b.len) return false;
+  angle_ = fh_.nangles / 2;
+  angleDir_ = 1;
+  phase_ = 0;
+  world_.fanSide = fh_.wdir > 0 ? 'L' : (fh_.wdir < 0 ? 'R' : 'D');
+  return true;
+}
+
+int MePet::headFrame() const {
+  int per = fh_.nph[0] + fh_.nph[1] + fh_.nph[2] + fh_.nph[3];
+  int base = 5 + angle_ * per;
+  for (int s = 0; s < fanSpeed_; s++) base += fh_.nph[s];
+  return base + (phase_ % fh_.nph[fanSpeed_]);
+}
+
+void MePet::drawFan(int frame) {
+  if (!fanOk_ || frame < 0 || frame >= fh_.nframes) return;
+  uint32_t t0 = micros();
+  int r = dec_.drawRecord(fanOff_[frame], sink_);
+  uint32_t us = micros() - t0;
+  fanDraws_++;
+  fanSumUs_ += us;
+  if (us > fanMaxUs_) fanMaxUs_ = us;
+  if (r < 0) {
+    Serial.printf("[me] fan frame %d decode error\n", frame);
+    fanOk_ = false;
+  }
+}
+
+void MePet::setFanSpeed(uint8_t s, uint32_t now) {
+  if (s > 3) s = 3;
+  if (s == fanSpeed_) return;
+  uint8_t was = fanSpeed_;
+  fanSpeed_ = s;
+  phase_ = 0;
+  fanNext_ = now;
+  if (was == 0 && s > 0) {  // switched on: Mè notices
+    fanOnAt_ = now;
+    fanJustOnPending_ = true;
+    brain_.clearFanReaction();
+  }
+  if (s == 0) fanJustOnPending_ = false;
+  Serial.printf("[me] fan speed %u -> %u (HI %.1f)\n", was, s, fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f);
+  if (visible_ && fanOk_) {
+    drawFan(1 + s);
+    drawFan(headFrame());
+  }
+}
+
+void MePet::fanTick(uint32_t now) {
+  if (!fanOk_ || fanSpeed_ == 0) return;
+  bool redraw = false;
+  if (fh_.nangles > 1 && (int32_t)(now - oscNext_) >= 0) {
+    if (angle_ + angleDir_ < 0 || angle_ + angleDir_ >= fh_.nangles) angleDir_ = -angleDir_;
+    angle_ += angleDir_;
+    oscNext_ = now + OSC_STEP_MS;
+    redraw = true;
+  }
+  if ((int32_t)(now - fanNext_) >= 0) {
+    phase_ = (phase_ + 1) % fh_.nph[fanSpeed_];
+    uint32_t ms = fh_.ms[fanSpeed_];
+    fanNext_ = (now - fanNext_ > 4 * ms) ? now + ms : fanNext_ + ms;
+    redraw = true;
+  }
+  if (redraw) drawFan(headFrame());
+}
+
+// ---------------------------------------------------------------- screen
+void MePet::drawRest() {
+  if (!dec_.openClip(ME_REST_BLOB[brain_.pose()].off, ME_REST_BLOB[brain_.pose()].len) || dec_.nextFrame(sink_) <= 0)
+    Serial.println(F("[me] rest image decode error"));
+  dec_.closeClip();
+}
+
+void MePet::show(uint32_t now) {
+  if (!ok_) return;
+  visible_ = true;
+  uint32_t t0 = micros();
+  if (fanOk_) {
+    drawFan(0);
+    drawFan(1 + fanSpeed_);
+    drawFan(headFrame());
+  } else {
+    tft_->fillRect(0, 0, 240, ME_FAN_BAND_H, 0xEF5B);
+  }
+  drawRest();
+  Serial.printf("[me] show: pose %s, fan %s speed %u, full redraw %lu us\n",
+                ME_POSE_NAMES[brain_.pose()], ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_],
+                fanSpeed_, (unsigned long)(micros() - t0));
+  idleUntil_ = now + 1500;
+  fanNext_ = now;
+  oscNext_ = now + OSC_STEP_MS;
+}
+
+void MePet::hide(uint32_t now) {
+  if (clip_ >= 0) endClip(now, false);
+  visible_ = false;
+}
+
+uint32_t MePet::scaled(int ms) const {
+  // the breeze flutters faster when the fan runs faster
+  if (clip_ >= 0 && fanSpeed_ >= 2 &&
+      (ME_CLIPS[clip_].group == G_BREEZE || strstr(ME_CLIPS[clip_].name, "_aaa_") != nullptr)) {
+    uint32_t s = (uint32_t)ms * (fanSpeed_ == 2 ? 80 : 62) / 100;
+    return s < 30 ? 30 : s;
+  }
+  return ms;
+}
+
+void MePet::startClip(int c, uint32_t now) {
+  if (!dec_.openClip(ME_CLIPS[c].blob.off, ME_CLIPS[c].blob.len)) {
+    Serial.printf("[me] cannot open %s\n", ME_CLIPS[c].name);
+    idleUntil_ = now + 5000;
+    return;
+  }
+  clip_ = c;
+  frameAt_ = now;
+  clipT0_ = now;
+  frames_ = 0;
+  maxFrameUs_ = sumFrameUs_ = 0;
+}
+
+void MePet::endClip(uint32_t now, bool drawn) {
+  int c = clip_;
+  clip_ = -1;
+  dec_.closeClip();
+  brain_.finished(c, now, world_);
+  if (brain_.reactedToFan()) fanJustOnPending_ = false;
+  idleUntil_ = now + brain_.gapMs(world_);
+  if (drawn)
+    Serial.printf("[me] %-16s %3u fr %5lu ms (plan %lu) frame avg %lu max %lu us, heap %u\n", ME_CLIPS[c].name, frames_,
+                  (unsigned long)(now - clipT0_), (unsigned long)ME_CLIPS[c].durationMs,
+                  (unsigned long)(frames_ ? sumFrameUs_ / frames_ : 0), (unsigned long)maxFrameUs_, ESP.getFreeHeap());
+}
+
+void MePet::update(uint32_t now) {
+  if (!ok_ || !visible_) return;
+  // world: fan facts for the brain
+  world_.fanSpeed = fanSpeed_;
+  world_.fanOnMe = fanOk_ && fanSpeed_ > 0 && fh_.aim[angle_] >= 102;  // >= 0.4
+  if (fanJustOnPending_ && now - fanOnAt_ > 120000) fanJustOnPending_ = false;
+  world_.fanJustOn = fanJustOnPending_;
+
+  fanTick(now);
+
+  if (clip_ >= 0) {
+    if ((int32_t)(now - frameAt_) < 0) return;
+    uint32_t t0 = micros();
+    int ms = dec_.nextFrame(sink_);
+    uint32_t us = micros() - t0;
+    if (ms > 0) {
+      frames_++;
+      sumFrameUs_ += us;
+      if (us > maxFrameUs_) maxFrameUs_ = us;
+      uint32_t d = scaled(ms);
+      frameAt_ = (now - frameAt_ > 250) ? now + d : frameAt_ + d;  // keep cadence unless far behind
+    } else if (ms == 0) {
+      endClip(now, true);
+    } else {
+      Serial.printf("[me] %s decode error %d\n", ME_CLIPS[clip_].name, ms);
+      int c = clip_;
+      clip_ = -1;
+      dec_.closeClip();
+      brain_.finished(c, now, world_);  // take the end pose and redraw it cleanly
+      drawRest();
+      idleUntil_ = now + 3000;
+    }
+    return;
+  }
+  if ((int32_t)(now - idleUntil_) < 0) return;
+  int c = brain_.next(world_, now);
+  if (c >= 0)
+    startClip(c, now);
+  else
+    idleUntil_ = now + brain_.gapMs(world_);
+}
+
+// ---------------------------------------------------------------- debug
+void MePet::command(const String& cmd, uint32_t now) {
+  if (!ok_) {
+    Serial.println(F("[me] not running"));
+    return;
+  }
+  if (cmd.startsWith("me play ")) {
+    String n = cmd.substring(8);
+    n.trim();
+    for (int c = 0; c < ME_CLIP_COUNT; c++) {
+      if (n == ME_CLIPS[c].name) {
+        if (clip_ >= 0) endClip(now, false);
+        if (ME_CLIPS[c].start != brain_.pose()) {  // jump to the clip's start pose first
+          brain_.begin(brain_.rand32(), ME_CLIPS[c].start);
+          if (visible_) drawRest();
+        }
+        if (visible_) startClip(c, now);
+        return;
+      }
+    }
+    Serial.println(F("[me] unknown clip"));
+  } else if (cmd.startsWith("me fan ")) {
+    String a = cmd.substring(7);
+    a.trim();
+    forcedSpeed_ = a == "auto" ? -1 : constrain(a.toInt(), 0, 3);
+    setFanSpeed(forcedSpeed_ >= 0 ? forcedSpeed_ : fanCtl_.speed(), now);
+  } else if (cmd.startsWith("me model ")) {
+    String a = cmd.substring(9);
+    a.trim();
+    forcedModel_ = a == "auto" ? -1 : constrain(a.toInt(), 0, ME_FAN_COUNT - 1);
+    setTime(world_.timeValid, world_.minuteOfDay, world_.dayOfYear);
+  } else if (cmd == "me stat") {
+    Serial.printf("[me] pose %s phase %d time %s %02u:%02u day %u | fan %s speed %u angle %u onMe %d side %c | "
+                  "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us\n",
+                  ME_POSE_NAMES[brain_.pose()], (int)brain_.phase(world_), world_.timeValid ? "ok" : "unknown",
+                  world_.minuteOfDay / 60, world_.minuteOfDay % 60, world_.dayOfYear, ME_FAN_NAMES[fanModel_],
+                  fanSpeed_, angle_, world_.fanOnMe, world_.fanSide ? world_.fanSide : '-',
+                  fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f, ESP.getFreeHeap(), (unsigned long)fanDraws_,
+                  (unsigned long)(fanDraws_ ? fanSumUs_ / fanDraws_ : 0), (unsigned long)fanMaxUs_);
+    fanDraws_ = fanSumUs_ = fanMaxUs_ = 0;
+  } else {
+    Serial.println(F("[me] commands: me play <clip> | me fan <0-3|auto> | me model <0-3|auto> | me stat"));
+  }
+}

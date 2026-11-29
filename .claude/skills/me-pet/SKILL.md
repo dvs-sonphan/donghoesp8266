@@ -1,0 +1,88 @@
+---
+name: me-pet
+description: Work on Mè, the autonomous virtual cat (and her room fan) on this ESP8266 TFT clock — add/edit clips, poses, fan models or behaviours, rebuild the asset pack, test, flash and verify on the device. Use for anything about Mè / con mèo / quạt của Mè / me.pak / tools/pet / src/me.
+---
+
+# Mè — virtual cat on the ESP8266 clock
+
+Mè is a dark-grey British Shorthair who lives in Đồng Nai (hot, humid). She runs her own daily
+routine and loves fans: a fan in the top band switches on by heat index and blows on her.
+She is made for a 5-year-old — charm and reliability matter more than features.
+Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
+`docs/me_esp8266_resource_audit_checklist.md`. Flashing basics: skill `esp8266-flash`.
+
+## Owner decisions (do not change without asking)
+- Mè is the default screen. Short press = clock for 20 s, then back to Mè. Alarms use the old
+  alarm screen. Hold 10 s = Wi-Fi reset.
+- Backlight on D6/GPIO12 PWM: 06–18h 100 %, 18–22h 50 %, 22–06h 10 %; clock/alarm always 100 %.
+- SPI stays 10 MHz (owner's stability choice). CPU 160 MHz (measured need: big frames 138→93 ms).
+- Weather over plain HTTP (BearSSL needs ~25 KB heap → crashed the Wi-Fi SDK).
+
+## Where things are
+| Part | Files |
+|---|---|
+| Parametric cat renderer (PIL, 4× supersample) | `tools/pet/catmodel.py` |
+| Poses (`REST` = SIT, LOAF, CURL, CURL_R; `v(base, **kw)` variants) | `tools/pet/poses.py` |
+| Clips: `clip(name, start, end, group, steps, fan="")`, steps `to()`, `hold()`, `loop(steps, n)` | `tools/pet/clips.py` |
+| Fan models Wall / Ceiling / Desk / Box, speed table, key colours | `tools/pet/fans.py` |
+| Builder → `data/me.pak` + `src/me/MeAssets.h` | `tools/pet/build_assets.py` |
+| Decoder (pure C++, host-tested) | `src/me/MeDecoder.*` (uzlib in `lib/uzlib`) |
+| Heat index + fan speed controller | `src/me/MeEnv.*` |
+| Behaviour (phases, weights, meals, cooldowns) | `src/me/MeBrain.*` |
+| Arduino glue: TFT, LittleFS, fan animation, serial cmds | `src/me/MePet.*` |
+| Integration (screens, button, NTP, sensors, backlight) | `src/main.cpp` |
+| Host tests | `tools/pet/test/` (`run_tests.py`, `test_decoder.cpp`, `test_brain.cpp`) |
+
+Screen: 240×320. Fan band = rows `0..ME_FAN_BAND_H-1` (92); cat area below it. Cat clips must never
+touch the band (builder asserts it).
+
+## Formats (invariants the builder asserts)
+- `me.pak`: `"MEPK"` + 16-char version + u32 payload length (24 B header), then blobs at offsets
+  listed in `MeAssets.h`. Firmware refuses a pak whose version ≠ `ME_ASSET_VERSION` → clock-only.
+- Palette: 256 colours = 200 cat (median cut) + fan median cut + 18 exact `fans.KEY_COLORS`.
+- MEC2 clip: 16 B header; frame = `u16 ms | u16 nrects | u32 zbytes` + rects + raw deflate (wbits 12).
+  Loop record: `nrects=0xFFFF`, `ms`=repeat count, u32 = offset of an earlier frame. A loop body must
+  end at its start pose; no nesting; no `hold` right after a loop.
+- MEF1 fan: 48 B header; frame 0 = full band, 1–4 = speed indicator 0–3, then head frames
+  `5 + a*sum(nph) + sum(nph[:s]) + p`. Indicator and head rects must be disjoint.
+- Groups: `IDLE OBSERVE GROOM PLAY EAT REST SLEEPY SLEEP WAKE RARE BREEZE FAN`; `fan` side
+  (`L R D C`) is required exactly for BREEZE/FAN clips.
+
+## Budgets (measured 2026-11-29 — re-measure after changes)
+- LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB`; pak now ~2737 KB → ~200 KB headroom.
+  Big new clips: prefer `loop()` over unrolled frames.
+- Free heap while running ~29 KB (min seen 23 KB under web load). Never add TLS or big buffers
+  without `sys` measurements. Cont stack: 1.4 KB free at worst.
+- Frame cost: small dirty-rect 5–7 ms; whole-cat pose change ~92 ms (SPI bound). Full Mè redraw ~220 ms.
+- No blocking calls mid-clip: NTP / weather already wait for `!me.busy()`. Any new network or
+  filesystem work must do the same.
+
+## Workflow for a change
+1. Edit `tools/pet/*.py` (looks) or `src/me/*` (behaviour).
+2. `python3 tools/pet/build_assets.py --preview <scratch dir>` — look at the GIFs/PNGs (Read them);
+   the builder asserts formats/budget and regenerates `MeAssets.h` + `tools/pet/.out/expected.json`.
+3. `python3 tools/pet/test/run_tests.py` — decoder bit-exact vs Python, ASan build, 7-day brain
+   simulation (every clip reachable, meals once/day, asleep at night, no fan flapping). Must pass.
+4. `pio run -e nodemcuv2`; if assets changed: `sg dialout -c "pio run -e nodemcuv2 -t uploadfs"`
+   (~4 min) **before** `-t upload`.
+5. Verify on the device over serial (`mon.py`-style script or `pio device monitor`):
+   `[me] <clip> N fr X ms (plan Y)` ≈ plan, `heap` steady, no `Exception`/unexpected `[sys] boot`.
+   Use `me play <clip>`, `me fan 0-3|auto`, `me model 0-3|auto`, `me stat`, `btn`, `sys`.
+6. Report measured numbers. I cannot see the TFT — ask the owner to eyeball new art/animation.
+
+## Adding things
+- **New clip**: add to `CLIPS` in `clips.py` (start/end must be REST poses connected in the pose
+  graph SIT↔LOAF↔CURL/CURL_R); give it a group; brain weights per group/phase live in
+  `MeBrain::weight()` — add a rule only if the group logic doesn't cover it. Rebuild + tests.
+- **New fan model**: class in `fans.py` with `side`, `period`/`table`, `states()`; add to `MODELS`.
+  Model of the day = `dayOfYear % ME_FAN_COUNT`. Key colours go in `KEY_COLORS` so they stay exact.
+- **Fan thresholds**: `MeEnv` (heat-index 29/33/38 °C, 1 °C hysteresis, EMA α 0.2 tuned for the 3 s
+  DHT read cadence, 60 s minimum dwell, stale > 10 min → off). Changing read cadence → retune α.
+
+## Gotchas
+- Serial needs `sg dialout -c "..."`; plug the board straight into the PC (hub drops it).
+- Power-on boot loop `boot mode:(2,7)` = D4/DHT low at boot → needs 10 kΩ pull-up D4→3V3.
+- `NTPClient::update()` blocks 1 s per lost packet; use `ntpTry()`/`maintainNtp()` in `main.cpp`.
+- `data/location.json` / `data/alarms.json` are personal and gitignored; `uploadfs` writes whatever
+  is in `data/`, so keep local copies or the device falls back to the default city / no alarms.
+- The repo is public: never commit personal data.

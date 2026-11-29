@@ -12,16 +12,19 @@ Dự án này là một chiếc đồng hồ thông minh sử dụng vi điều 
 *   **DC/RS** ---> D2 (GPIO 4)
 *   **MOSI** ---> D7 (GPIO 13 - Hardware SPI)
 *   **SCK**  ---> D5 (GPIO 14 - Hardware SPI)
-*   **LED/BLK** ---> 3V3 (Hoặc nối vào 1 chân GPIO xuất xung PWM để chỉnh độ sáng)
+*   **LED/BLK** ---> **D6 (GPIO 12)** — firmware chỉnh độ sáng bằng PWM: 06–18h 100%, 18–22h 50%, 22–06h 10% (màn hình đồng hồ và báo thức luôn 100%). Nếu BLK vẫn nối 3V3 thì đèn luôn sáng tối đa, mọi thứ khác vẫn chạy.
 
 ### 2. Cảm Biến Nhiệt Độ ẩm DHT (DHT21 / AM2301)
 *   **VCC (+)** ---> 3V3
 *   **GND (-)** ---> GND
 *   **DATA/OUT** ---> D4 (GPIO 2) 
 *(Lưu ý: Đa số module DHT đã tích hợp sẵn điện trở Pull-up 10k giữa VCC và DATA, nếu dùng mắt cảm biến rời nằm trần, bạn phải hàn tay thêm 1 con trở 10k này vào)*
+*   **Quan trọng:** D4/GPIO2 là chân strapping — phải ở mức CAO lúc cấp nguồn. Nếu cắm điện mà mạch không chạy (log `boot mode:(2,7)` / `Fatal exception 0`) nhưng nhấn RESET thì chạy: thêm trở **10k từ D4 lên 3V3** (hoặc dời DATA của DHT sang chân khác và sửa `DHTPIN`).
 
 ### 3. Nút bấm (Snooze / Reset Wi-Fi)
-*   **Nút Bấm SNOOZE** ---> D3 (GPIO 0 - hay còn gọi là nút FLASH mặc định có sẵn trên mạch NodeMCU). Trong code bạn đang dùng nút này để Tắt báo thức và Giữ chặt để Reset Wi-Fi.
+*   **Nút Bấm SNOOZE** ---> D3 (GPIO 0 - hay còn gọi là nút FLASH mặc định có sẵn trên mạch NodeMCU).
+    *   Nhấn nhanh: đang báo thức → tắt chuông; bình thường → chuyển Mè ↔ đồng hồ (đồng hồ tự quay về Mè sau 20 giây).
+    *   Giữ **10 giây**: reset Wi-Fi.
 
 ### 4. Còi Chíp (Buzzer) báo thức
 *   **Chân Dương (+)** ---> D8 (GPIO 15)
@@ -42,11 +45,45 @@ Do chân A0 của ESP8266 trên mạch NodeMCU chỉ chịu được tối đa 3
 1.  **Trình soạn thảo mã (IDE):**
     *   Tải và cài đặt [Visual Studio Code (VSCode)](https://code.visualstudio.com/).
     
-2.  **Plugin Trình Biên Dịch:**
-    *   Mở VSCode, vào mục *Extensions* (hoặc bấm `Ctrl+Shift+X`).
-    *   Tìm kiếm và cài đặt Extension tên là **PlatformIO IDE** (logo con kiến). Chờ nó tự động tải các Core hệ thống về (có thể mất 5-10 phút).
+2.  **Trình Biên Dịch (PlatformIO CLI — không cần plugin VSCode):**
+    *   Cài: `uv tool install platformio` (hoặc `pipx install platformio`).
+    *   Biên dịch đồng hồ: `pio run`
+    *   Nạp code: `pio run -t upload` — Xem log: `pio device monitor`
+    *   **Lần đầu (hoặc khi đổi hình Mè): nạp filesystem TRƯỚC** `pio run -t uploadfs` (~4 phút), rồi `pio run -t upload`.
+        Filesystem chứa `data/me.pak` (hình Mè + quạt) và `data/alarms.json`, `data/location.json` (uploadfs ghi đè cả phân vùng — sửa 2 file này nếu muốn giữ báo thức/vị trí khác).
+    *   Demo vẽ mèo Anh xám đen: `pio run -e cat -t upload` (ảnh sinh bởi `python3 tools/gen_cat.py`)
+    *   Linux: cần quyền cổng serial: `sudo usermod -aG dialout $USER` rồi đăng nhập lại.
     
 3.  **Driver Máy Tính để nhận diện cổng USB:**
     *   Tùy thuộc vào con chip chuyển đổi USB-to-UART trên board mạch dán dưới đít mạch của bạn là gì, bạn cần tải Driver tương ứng:
         *   Nếu là chip chữ nhật dài (CH340): Tải driver **CH340**.
         *   Nếu là chip vuông nhỏ (CP2102): Tải driver **CP210x**.
+
+---
+
+## III. Mè — mèo ảo trên màn hình
+
+Màn hình mặc định là **Mè**, một con mèo Anh lông ngắn xám đen sống ở Đồng Nai. Mè tự sinh hoạt theo giờ trong ngày (dậy 5h, ăn sáng 7h, chơi, chải lông, ngủ trưa 12h, ăn tối 16h30, ngủ 23h; mỗi ngày lệch ngẫu nhiên ±15 phút).
+
+**Quạt của Mè.** Phía trên màn hình luôn có một chiếc quạt; mỗi ngày một mẫu: quạt treo tường (quay qua lại, có dây kéo và 3 đèn số), quạt trần (núm vặn số 0–3), quạt bàn trên kệ (quay qua lại, phím số), quạt hộp (lá chắn tròn xoay). Quạt tự bật theo **chỉ số nóng bức** (nhiệt độ + độ ẩm DHT21 trong phòng; DHT hỏng thì dùng thời tiết ngoài trời):
+
+| Cảm giác nóng (°C) | Quạt |
+|---|---|
+| < 29 | tắt |
+| 29 – 33 | số 1 (cánh quay chậm, thấy rõ cánh) |
+| 33 – 38 | số 2 (cánh mờ) |
+| ≥ 38 | số 3 (thành đĩa mờ) |
+
+(chống nhảy số: chỉ giảm số khi thấp hơn ngưỡng 1 °C, đổi số tối đa 1 lần/phút)
+
+Mè rất thích quạt: khi quạt vừa bật, Mè ngước nhìn; khi gió thổi tới (quạt quay qua lại hướng vào Mè, hoặc quạt trần/hộp luôn thổi), tai và lông đỉnh đầu bay phất phơ, ria mép bị thổi lệch, mắt híp lại sung sướng — quạt càng mạnh, lông bay càng nhanh; thỉnh thoảng Mè há miệng "aaa" vào quạt. Trời quá nóng (≥ 35 °C) Mè thích nằm dài hơn ngồi.
+
+**Lệnh Serial (115200, kiểm thử):** `me stat` · `me play <clip>` (vd `sit_breeze_L`) · `me fan 0-3|auto` · `me model 0-3|auto` · `btn` (giả lập nhấn nút) · `sys` (heap, stack, loop dài nhất, NTP, LittleFS – xem `docs/me_esp8266_resource_audit_checklist.md`).
+
+**Sửa hình Mè / quạt:** mã vẽ ở `tools/pet/` (`catmodel.py`, `poses.py`, `clips.py`, `fans.py`).
+```
+python3 tools/pet/build_assets.py --preview /tmp/pv   # sinh data/me.pak + src/me/MeAssets.h (+ GIF xem trước)
+python3 tools/pet/test/run_tests.py                   # kiểm thử: giải mã bit-exact + mô phỏng 7 ngày
+pio run -t uploadfs && pio run -t upload               # nạp cả hai (phiên bản phải khớp, nếu không firmware chạy chế độ chỉ đồng hồ)
+```
+

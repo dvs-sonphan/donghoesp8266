@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Build Mè's animation assets.
+
+Outputs
+  data/me.pak             every asset in ONE LittleFS file (LittleFS gives each file whole 8 KB
+                          blocks; 60 separate files wasted ~250 KB). Layout:
+                            "MEPK" | 16-byte ASCII version | u32 payload length | blobs
+                          blobs (offsets/lengths are in MeAssets.h, relative to the file start):
+                            pal          256 x u16 RGB565 (native value, little-endian)
+                            <clip>       MEC2 clip
+                            r_<POSE>     rest image of the cat area (1-frame MEC2)
+                            fan_<model>  MEF1 fan file
+                          the firmware refuses a pak whose version differs from ME_ASSET_VERSION.
+  src/me/MeAssets.h       clip table + blob offsets for the firmware (generated)
+  tools/pet/.out/expected.json  per-frame screen hashes for the host decoder test
+
+Clip file format "MEC2" (all integers little-endian):
+  header : "MEC2" | u16 frames | u16 reserved | u16 bx, by, bw, bh (union of all rects)
+  frame  : u16 duration_ms | u16 nrects | u32 zbytes
+           nrects x (u16 x, y, w, h)
+           zbytes of raw DEFLATE (window 2^WBITS) that inflates to the palette
+           indices (1 byte/pixel) of every rect, rects in order, row-major.
+  nrects == 0 -> frame changes nothing, only waits duration_ms (zbytes == 0).
+  nrects == 0xFFFF -> loop record: u16 count | 0xFFFF | u32 offset of an earlier frame record,
+           relative to the start of this clip.
+           Jump there `count` more times, then continue after this record (no nesting).
+           The header frame count counts records; playback ends at end of file.
+  Cat clips never touch rows y < FAN_BAND_H (the fan band); rest images cover y >= FAN_BAND_H.
+
+Fan file format "MEF1", 48-byte header:
+  "MEF1" | u16 nframes | u16 nangles | u16 nphase[4] | u16 ms[4] (per speed 0..3)
+  | u16 ind_rect[4] (x,y,w,h) | u16 head_rect[4] | i8 wdir | u8 aim[7] (breeze at Mè per angle, 0..255)
+  then nframes frame records exactly like MEC2 frames, each self-contained (absolute pixels):
+    frame 0            the whole band (0,0,240,FAN_BAND_H), speed 0, angle 0
+    frames 1..4        indicator rect for speed 0..3
+    then for angle a, speed s, phase p: head rect
+         index = 5 + a * sum(nphase) + sum(nphase[:s]) + p
+  Head and indicator rects are disjoint, so any frame can be drawn at any time.
+
+Usage: python3 tools/pet/build_assets.py [--preview DIR] [--jobs N]
+"""
+import argparse
+import hashlib
+import json
+import os
+import struct
+import sys
+import zlib
+from multiprocessing import Pool
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import catmodel  # noqa: E402
+import fans  # noqa: E402
+from clips import CLIPS, FAN_SIDES, GROUPS, expand  # noqa: E402
+from poses import REST  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+PAK = DATA / "me.pak"
+HDR = ROOT / "src" / "me" / "MeAssets.h"
+OUT = Path(__file__).resolve().parent / ".out"
+REST_NAMES = list(REST.keys())
+W, H = catmodel.W, catmodel.H
+WBITS = 12      # deflate window 4 KB -> firmware needs a 4 KB dictionary ring
+BAND = 8        # rows per dirty band
+FS_SIZE = 0x2FA000      # eagle.flash.4m3m.ld: _FS_end - _FS_start = 3048 KB
+FS_BLOCK = 0x2000
+# headroom: 2 superblocks + directory pairs + config files + copy-on-write spares
+FS_BUDGET = FS_SIZE - 96 * 1024
+BH = catmodel.FAN_BAND_H
+CAT_RECT = (0, BH, W, H - BH)
+BAND_RECT = (0, 0, W, BH)
+
+
+def key_of(p):
+    return tuple((k, round(float(p[k]), 4)) for k in sorted(p))
+
+
+def _render_job(item):
+    k, p = item
+    return k, np.asarray(catmodel.render(p))
+
+
+def _fan_job(item):
+    mi, sp, ai, phase, blur = item
+    return item, fans.MODELS[mi].render(sp, ai, phase, blur)
+
+
+def diff_rect(imgs, ref):
+    d = np.zeros(ref.shape[:2], bool)
+    for im in imgs:
+        d |= (im != ref).any(-1) if im.ndim == 3 else (im != ref)
+    if not d.any():
+        return None
+    ys, xs = np.nonzero(d)
+    return int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
+
+
+def disjoint(a, b):
+    return a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0] or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1]
+
+
+def fan_jobs():
+    jobs = []
+    for mi, m in enumerate(fans.MODELS):
+        tab = m.table()
+        for sp in range(4):  # indicator states, head at rest
+            jobs.append((mi, sp, 0, 0.0, 0.0))
+        for sp, ai, ph, kw in fans.states(m):  # head states, indicator at 0
+            jobs.append((mi, 0, ai, float(kw["phase"]), float(kw["blur"])))
+    return list(dict.fromkeys(jobs))
+
+
+FAN_COLORS = 56  # palette entries reserved for the fan band (small, saturated details: LEDs, blades)
+
+
+def _median_cut(images, n):
+    mosaic = np.concatenate(images, axis=0)
+    q = Image.fromarray(mosaic).quantize(n, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    pal = np.array(q.getpalette()[:3 * n], dtype=np.uint16).reshape(-1, 3)
+    return np.vstack([pal, np.zeros((n - len(pal), 3), np.uint16)]) if len(pal) < n else pal
+
+
+def make_palette(cat_images, fan_images):
+    """256 colours: median cut of the cat images and, separately, of the fan bands,
+    so the few fan pixels are not drowned out by hundreds of cat frames."""
+    keys = np.array(fans.KEY_COLORS, np.uint16)
+    pal = np.vstack([_median_cut(cat_images, 256 - FAN_COLORS),
+                     _median_cut(fan_images, FAN_COLORS - len(keys)), keys])
+    assert len(pal) == 256
+    pimg = Image.new("P", (1, 1))
+    pimg.putpalette(pal.astype(np.uint8).flatten().tolist())
+    pal565 = ((pal[:, 0] >> 3) << 11) | ((pal[:, 1] >> 2) << 5) | (pal[:, 2] >> 3)
+    return pimg, pal565.astype(np.uint16)
+
+
+def quantize(rgb, pimg):
+    return np.asarray(Image.fromarray(rgb).quantize(palette=pimg, dither=Image.Dither.NONE)).astype(np.uint8)
+
+
+def deflate(raw):
+    co = zlib.compressobj(9, zlib.DEFLATED, -WBITS, 9)
+    return co.compress(raw) + co.flush()
+
+
+def inflate(z):
+    return zlib.decompress(z, -WBITS)
+
+
+def frame_rects(prev, cur):
+    """Dirty rects: per band of BAND rows, the min/max changed column."""
+    d = prev != cur
+    rects = []
+    for y0 in range(0, H, BAND):
+        sub = d[y0:y0 + BAND]
+        if not sub.any():
+            continue
+        xs = np.nonzero(sub.any(0))[0]
+        ys = np.nonzero(sub.any(1))[0]
+        rects.append((int(xs.min()), y0 + int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)))
+    return rects
+
+
+LOOP = 0xFFFF
+
+
+def encode_frames(start, frames, full=None, loops=()):
+    """frames: [(idx_img, ms)] -> clip bytes. full: a fixed rect stored whole in every frame.
+    loops: [(first, end, times)] frame ranges played `times` times (stored once)."""
+    prev = start
+    body = b""
+    offs = []
+    ends = {e: (s0, t) for s0, e, t in loops}
+    ux0 = uy0 = 10 ** 9
+    ux1 = uy1 = -1
+    for fi, (img, ms) in enumerate(frames):
+        if fi in ends:
+            s0, t = ends.pop(fi)
+            # the body is replayed on top of its own end state: it must equal the state before it
+            before = start if s0 == 0 else frames[s0 - 1][0]
+            assert np.array_equal(prev, before), "loop body does not return to its start state"
+            body += struct.pack("<HHI", t - 1, LOOP, 16 + offs[s0])
+        offs.append(len(body))
+        assert 0 < ms < 65536
+        rects = [full] if full else frame_rects(prev, img)
+        if rects:
+            raw = b"".join(img[y:y + h, x:x + w].tobytes() for x, y, w, h in rects)
+            z = deflate(raw)
+            body += struct.pack("<HHI", ms, len(rects), len(z))
+            body += b"".join(struct.pack("<HHHH", *r) for r in rects) + z
+            for x, y, w, h in rects:
+                ux0, uy0, ux1, uy1 = min(ux0, x), min(uy0, y), max(ux1, x + w), max(uy1, y + h)
+        else:
+            body += struct.pack("<HHI", ms, 0, 0)
+        prev = img
+    if ends:  # loop that ends at the last frame
+        (s0, t), = ends.values()
+        assert len(frames) in [e for _, e, _ in loops]
+        before = start if s0 == 0 else frames[s0 - 1][0]
+        assert np.array_equal(prev, before), "loop body does not return to its start state"
+        body += struct.pack("<HHI", t - 1, LOOP, 16 + offs[s0])
+    if ux1 < 0:
+        ux0 = uy0 = ux1 = uy1 = 0
+    head = b"MEC2" + struct.pack("<HHHHHH", len(frames) + len(loops), 0, ux0, uy0, ux1 - ux0, uy1 - uy0)
+    return head + body, (ux0, uy0, ux1 - ux0, uy1 - uy0)
+
+
+def decode_clip(buf, start):
+    """Independent reference decoder -> [(idx_screen, ms)]."""
+    assert buf[:4] == b"MEC2"
+    out, off = decode_frames(buf, 16, None, start)
+    assert off == len(buf), "trailing bytes"
+    return out
+
+
+def decode_frames(buf, off, n, start):
+    """n records, or until the end of buf when n is None (follows loop records)."""
+    scr = start.copy()
+    remaining = None
+    rec = 0
+    out = []
+    while (rec < n) if n is not None else (off < len(buf)):
+        rec += 1
+        ms, nr, zb = struct.unpack_from("<HHI", buf, off)
+        off += 8
+        if nr == LOOP:
+            assert zb < off - 8, "loop must jump backwards"
+            if remaining is None:
+                remaining = ms
+            if remaining > 0:
+                remaining -= 1
+                off = zb
+            else:
+                remaining = None
+            continue
+        rects = [struct.unpack_from("<HHHH", buf, off + 8 * i) for i in range(nr)]
+        off += 8 * nr
+        if nr:
+            raw = inflate(buf[off:off + zb])
+            assert len(raw) == sum(w * h for _, _, w, h in rects)
+            p = 0
+            for x, y, w, h in rects:
+                assert x + w <= W and y + h <= H
+                scr[y:y + h, x:x + w] = np.frombuffer(raw[p:p + w * h], np.uint8).reshape(h, w)
+                p += w * h
+        off += zb
+        out.append((scr.copy(), ms))
+    return out, off
+
+
+FAN_HDR = struct.Struct("<4sHH4H4H4H4Hb7B")
+assert FAN_HDR.size == 48
+
+
+def encode_fan(m, band):
+    """band: {(sp, ai, phase, blur): idx image (BH x W)} for model m -> (bytes, info)."""
+    tab = m.table()
+    base = band[(0, 0, 0.0, 0.0)]
+    ind = diff_rect([band[(sp, 0, 0.0, 0.0)] for sp in range(4)], base)
+    heads = [(sp, ai, ph, band[(0, ai, float(kw["phase"]), float(kw["blur"]))]) for sp, ai, ph, kw in fans.states(m)]
+    head = diff_rect([h for *_, h in heads], base)
+    assert ind and head, m.name
+    assert disjoint(ind, head), f"fan {m.name}: indicator {ind} overlaps head {head}"
+    frames = [(base, BAND_RECT, 1000)] + [(band[(sp, 0, 0.0, 0.0)], ind, 1000) for sp in range(4)]
+    frames += [(h, head, tab[sp]["ms"]) for sp, ai, ph, h in heads]
+    nph = [tab[sp]["n"] for sp in range(4)]
+    assert len(m.yaws) <= 7 and len(frames) == 5 + len(m.yaws) * sum(nph)
+    body = b""
+    for img, (x, y, w, h), ms in frames:
+        z = deflate(img[y:y + h, x:x + w].tobytes())
+        body += struct.pack("<HHI", ms, 1, len(z)) + struct.pack("<HHHH", x, y, w, h) + z
+    aim = [round(a * 255) for a in m.aim] + [0] * (7 - len(m.aim))
+    hdr = FAN_HDR.pack(b"MEF1", len(frames), len(m.yaws), *nph, *[tab[sp]["ms"] for sp in range(4)],
+                       *ind, *head, m.wdir, *aim)
+    buf = hdr + body
+    # roundtrip: decode every frame from a blank band, compare its rect with the source image
+    dec, off = decode_frames(buf, FAN_HDR.size, len(frames), np.zeros((H, W), np.uint8))
+    assert off == len(buf)
+    for (img, (x, y, w, h), _), (scr, _) in zip(frames, dec):
+        assert np.array_equal(scr[y:y + h, x:x + w], img[y:y + h, x:x + w]), f"fan {m.name} roundtrip"
+    return buf, dict(ind=ind, head=head, frames=len(frames), nph=nph)
+
+
+def screen_hash(idx, pal565):
+    return hashlib.sha1(pal565[idx].astype("<u2").tobytes()).hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--preview", help="write decoded GIF previews to this directory")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count())
+    args = ap.parse_args()
+
+    expanded = {c["name"]: expand(c) for c in CLIPS}
+    poses = {key_of(p): p for p in REST.values()}
+    for fr in expanded.values():
+        for p, _ in fr:
+            poses[key_of(p)] = p
+    nframes = sum(len(f) for f in expanded.values())
+    print(f"{len(CLIPS)} clips, {nframes} frames, {len(poses)} unique poses")
+    fjobs = fan_jobs()
+    with Pool(args.jobs) as pool:
+        rgb = dict(pool.map(_render_job, poses.items(), chunksize=2))
+        frgb = dict(pool.map(_fan_job, fjobs, chunksize=2))
+    print(f"{len(fjobs)} fan band images")
+
+    # the cat lives below the fan band: every cat image must equal the plain background there
+    bg_band = np.asarray(catmodel.render(REST["SIT"]))[:BH]
+    for k, im in rgb.items():
+        assert np.array_equal(im[:BH], bg_band), "cat pose draws into the fan band"
+
+    keys = sorted(rgb)  # deterministic palette input
+    fkeys = sorted(frgb)
+    pimg, pal565 = make_palette([rgb[k][BH:] for k in keys], [frgb[k] for k in fkeys])
+    idx = {k: quantize(v, pimg) for k, v in rgb.items()}
+    fidx = {k: quantize(v, pimg) for k, v in frgb.items()}
+    rest_idx = {n: idx[key_of(p)] for n, p in REST.items()}
+
+    files = {"pal": pal565.astype("<u2").tobytes()}
+    expected = {"rest": {}, "clips": {}}
+    blank = np.zeros((H, W), np.uint8)
+
+    rest_dec = {}  # rest image decoded onto a blank screen, as the firmware/host test start
+    for n in REST_NAMES:
+        buf, _ = encode_frames(blank, [(rest_idx[n], 1)], full=CAT_RECT)
+        dec = decode_clip(buf, blank)
+        assert np.array_equal(dec[-1][0][BH:], rest_idx[n][BH:]), f"rest {n} roundtrip"
+        files[f"r_{n}"] = buf
+        expected["rest"][n] = screen_hash(dec[-1][0], pal565)
+        rest_dec[n] = dec[-1][0]
+
+    table = []
+    for c in CLIPS:
+        fr = [(idx[key_of(p)], ms) for p, ms in expanded[c["name"]]]
+        once, loops = expand(c, unroll=False)
+        start = rest_idx[c["start"]]
+        buf, rect = encode_frames(start, [(idx[key_of(p)], ms) for p, ms in once], loops=loops)
+        assert rect[1] >= BH or rect == (0, 0, 0, 0), f"{c['name']}: draws into the fan band {rect}"
+        dec = decode_clip(buf, start)
+        assert len(dec) == len(fr)
+        for (a, _), (b, _) in zip(dec, fr):
+            assert np.array_equal(a, b), f"{c['name']}: decode mismatch"
+        assert np.array_equal(dec[-1][0], rest_idx[c["end"]]), f"{c['name']}: last frame != rest {c['end']}"
+        files[c["name"]] = buf
+        dec_fw = decode_clip(buf, rest_dec[c["start"]])
+        expected["clips"][c["name"]] = {"start": c["start"], "frames": [screen_hash(a, pal565) for a, _ in dec_fw],
+                                        "ms": [ms for _, ms in dec_fw]}
+        table.append((c, rect, sum(ms for _, ms in fr), len(buf), len(fr)))
+
+    fan_info = []
+    for mi, m in enumerate(fans.MODELS):
+        band = {(sp, ai, ph, bl): fidx[(j, sp, ai, ph, bl)] for (j, sp, ai, ph, bl) in fidx if j == mi}
+        buf, info = encode_fan(m, band)
+        files[f"fan_{m.name}"] = buf
+        fan_info.append((m, info, len(buf)))
+        dec, _ = decode_frames(buf, FAN_HDR.size, info["frames"], np.zeros((H, W), np.uint8))
+        expected.setdefault("fans", {})[m.name] = [screen_hash(s, pal565) for s, _ in dec]
+
+    h = hashlib.sha1()
+    for name in sorted(files):
+        h.update(name.encode())
+        h.update(files[name])
+    version = h.hexdigest()[:16]
+    order = sorted(files)
+    blob, pos = {}, 24
+    for name in order:
+        blob[name] = (pos, len(files[name]))
+        pos += len(files[name])
+    pak = b"MEPK" + version.encode() + struct.pack("<I", pos - 24) + b"".join(files[n] for n in order)
+    assert len(pak) == pos and len(version) == 16
+    total = len(pak)
+    # LittleFS: whole blocks per file (+ CTZ skip-list pointers, < 8 bytes per block)
+    fs_est = -(-int(total * 1.001) // FS_BLOCK) * FS_BLOCK
+    if fs_est > FS_BUDGET:
+        for name in sorted(files, key=lambda n: -len(files[n])):
+            print(f"  {name:24} {len(files[name]) / 1024:7.1f} KB")
+    assert fs_est <= FS_BUDGET, f"assets need ~{fs_est // 1024} KB of LittleFS, budget {FS_BUDGET // 1024} KB"
+
+    DATA.mkdir(parents=True, exist_ok=True)
+    old = DATA / "me"  # previous multi-file layout
+    if old.is_dir():
+        for f in old.glob("*"):
+            f.unlink()
+        old.rmdir()
+    PAK.write_bytes(pak)
+    OUT.mkdir(exist_ok=True)
+    expected["version"] = version
+    json.dump(expected, open(OUT / "expected.json", "w"), indent=0)
+
+    HDR.parent.mkdir(parents=True, exist_ok=True)
+    with open(HDR, "w") as f:
+        f.write("// Generated by tools/pet/build_assets.py - do not edit\n#pragma once\n#include <stdint.h>\n\n")
+        f.write(f'#define ME_ASSET_VERSION "{version}"\n#define ME_WBITS {WBITS}\n')
+        f.write('#define ME_PAK_PATH "/me.pak"\n#define ME_PAK_HEADER 24\n')
+        f.write(f"#define ME_PAK_SIZE {len(pak)}\n\n")
+        f.write("struct MeBlob {\n  uint32_t off;\n  uint32_t len;\n};\n\n")
+        f.write("enum MePose : uint8_t { " + ", ".join(f"POSE_{n}" for n in REST_NAMES) + ", POSE_COUNT };\n")
+        f.write("enum MeGroup : uint8_t { " + ", ".join(f"G_{g}" for g in GROUPS) + ", G_COUNT };\n\n")
+        f.write(f"#define ME_FAN_BAND_H {BH}\n")
+        f.write("// fan side a clip is for: 0 none, 'L' fan on the left, 'R' right, 'D' ceiling, 'C' centre\n")
+        f.write("struct MeClipInfo {\n  const char* name;\n  MePose start;\n  MePose end;\n  MeGroup group;\n"
+                "  char fan;\n  uint32_t durationMs;\n  MeBlob blob;\n};\n\n")
+        o, n_ = blob["pal"]
+        f.write(f"static const MeBlob ME_PAL_BLOB = {{{o}, {n_}}};\n")
+        f.write("static const MeBlob ME_REST_BLOB[POSE_COUNT] = { " +
+                ", ".join("{%d, %d}" % blob[f"r_{n}"] for n in REST_NAMES) + " };\n")
+        f.write("static const char* const ME_POSE_NAMES[POSE_COUNT] = { " +
+                ", ".join(f'"{n}"' for n in REST_NAMES) + " };\n")
+        f.write("static const char* const ME_GROUP_NAMES[G_COUNT] = { " +
+                ", ".join(f'"{g}"' for g in GROUPS) + " };\n\n")
+        f.write(f"#define ME_CLIP_COUNT {len(table)}\n")
+        f.write("static const MeClipInfo ME_CLIPS[ME_CLIP_COUNT] = {\n")
+        for c, rect, dur, _, _ in table:
+            fan = f"'{c['fan']}'" if c["fan"] else "0"
+            o, n_ = blob[c["name"]]
+            f.write(f'  {{"{c["name"]}", POSE_{c["start"]}, POSE_{c["end"]}, G_{c["group"]}, {fan}, {dur}, '
+                    f'{{{o}, {n_}}}}},\n')
+        f.write("};\n\n")
+        f.write(f"#define ME_FAN_COUNT {len(fan_info)}\n")
+        f.write("// fan models, one per day (day-of-year % ME_FAN_COUNT)\n")
+        f.write("static const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { " +
+                ", ".join(f'"{m.name}"' for m, _, _ in fan_info) + " };\n")
+        f.write("static const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { " +
+                ", ".join("{%d, %d}" % blob[f"fan_{m.name}"] for m, _, _ in fan_info) + " };\n")
+
+    print(f"{'clip':16} {'from':7} {'to':7} {'group':8} {'frames':>6} {'ms':>6} {'KB':>6}")
+    for c, rect, dur, size, nf in table:
+        print(f"{c['name']:16} {c['start']:7} {c['end']:7} {c['group']:8} {nf:6} {dur:6} {size / 1024:6.1f}")
+    for m, info, size in fan_info:
+        print(f"fan {m.name:5} frames {info['frames']:3} ind {info['ind']} head {info['head']} {size / 1024:6.1f} KB")
+    print(f"total {total / 1024:.0f} KB, LittleFS estimate {fs_est / 1024:.0f} KB of budget {FS_BUDGET / 1024:.0f} KB, "
+          f"{len(files)} files, version {version}")
+
+    if args.preview:
+        pv = Path(args.preview)
+        pv.mkdir(parents=True, exist_ok=True)
+        pal_rgb = np.stack([((pal565 >> 11) & 31) << 3, ((pal565 >> 5) & 63) << 2, (pal565 & 31) << 3], -1).astype(np.uint8)
+        for c in CLIPS:
+            start = rest_idx[c["start"]]
+            o, n_ = blob[c["name"]]
+            dec = decode_clip(PAK.read_bytes()[o:o + n_], start)
+            ims = [Image.fromarray(pal_rgb[start])] + [Image.fromarray(pal_rgb[a]) for a, _ in dec]
+            durs = [400] + [ms for _, ms in dec]
+            durs[-1] += 600
+            ims[0].save(pv / f"{c['name']}.gif", save_all=True, append_images=ims[1:], duration=durs, loop=0)
+        print(f"previews in {pv}")
+
+
+if __name__ == "__main__":
+    main()
