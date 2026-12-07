@@ -392,6 +392,7 @@ impl Sim {
                     clock_ms: self.session.remaining_ms(),
                     progress: self.progress_pts(now),
                     hidden: self.session.hidden,
+                    ligatures: !self.lesson.custom && self.lesson.stage >= 3,
                 };
                 screen::render(&f, &self.font)
             }

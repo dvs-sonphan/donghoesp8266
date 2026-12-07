@@ -56,6 +56,9 @@ impl Ink {
 #[derive(Clone, Debug)]
 pub struct StrokePath {
     pub stroke: u8,
+    /// Index of the item (glyph) this stroke belongs to, and whether that item is a letter.
+    pub item: u8,
+    pub letter: bool,
     pub diacritic: bool,
     pub pts: Vec<(f32, f32)>,
 }
@@ -71,6 +74,8 @@ pub fn stroke_paths(line: &Line, slant: u8, step16: i32) -> Vec<StrokePath> {
                 let k = items[item as usize].glyph.kind;
                 out.push(StrokePath {
                     stroke,
+                    item,
+                    letter: matches!(k, Kind::Letter),
                     diacritic: matches!(k, Kind::Mark | Kind::Tone),
                     pts: vec![(x as f32 / 16.0, y as f32 / 16.0)],
                 })

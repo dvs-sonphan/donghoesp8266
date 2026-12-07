@@ -147,3 +147,6 @@ VnchData.h / WriteWeb.h / golden.txt are stale). `src/write/WriteEngine.*` = TFT
   flash 617.6 KB (mDNS alone is +23 KB), static RAM 45.4 KB.
 - Gotcha: a POST body > ~3 KB makes ESP8266WebServer hold ~7 KB of heap until the next request (all routes, pre-existing).
 - Gotcha: `pkill -f <name>` in a Bash command kills the calling shell if the command line contains the name.
+- Tập viết look (device + sim, keep in step): slanted ink is thin (r-1) going up and thick (r) going down when `penR` = 2;
+  stage 3-4 lessons draw light ghost connectors between letters of a word (`drawLigatures`); words cá gà nhà lá nơ mè show a
+  24×24 icon in the footer (`tools/write/make_icons.py` → `src/write/WriteIcons.h`, 432 B).

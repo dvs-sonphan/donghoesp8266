@@ -31,6 +31,8 @@ pub struct Frame<'a> {
     pub progress: usize,
     /// Memory mode: the model is hidden (grid only, "?" in the corner).
     pub hidden: bool,
+    /// Light connectors between the letters of a word (lesson stages 3-4).
+    pub ligatures: bool,
 }
 
 /// Screen layout of a line (integer, shared with the firmware: `vnch_writing::layout`).
@@ -92,6 +94,37 @@ fn grid(c: &mut Canvas, l: &CoreLayout) {
     }
 }
 
+/// Thin on the way up, thick on the way down when slanted (screen y grows downward).
+fn radius_at(l: &Layout, slant: u8, y: i32, prev_y: i32) -> i32 {
+    if slant != 0 && l.pen_r >= 2 && y <= prev_y {
+        l.pen_r - 1
+    } else {
+        l.pen_r
+    }
+}
+
+/// Bresenham, like TFT_eSPI::drawLine.
+fn line(c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, col: Rgb) {
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    loop {
+        c.set(x, y, col);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
 fn fish(c: &mut Canvas, cx: i32, cy: i32, on: bool) {
     let col = if on { FISH_ON } else { FISH_OFF };
     // body: ellipse 16×10, tail: triangle, eye
@@ -137,21 +170,48 @@ pub fn render(f: &Frame, font: &fontdue::Font) -> Canvas {
     if f.hidden {
         c.text(font, "?", W as f32 - 22.0, HEAD as f32 + 4.0, 20.0, q(PEN_DOT));
     } else {
+        if f.ligatures && f.line.letters >= 2 {
+            let items: Vec<_> = f.line.items().collect();
+            let mut prev: Option<(u8, (i32, i32))> = None;
+            for p in paths.iter().filter(|p| p.letter) {
+                let first = l.px(p.pts[0]);
+                if let Some((item, end)) = prev {
+                    if item != p.item {
+                        let (a, b) = (&items[item as usize], &items[p.item as usize]);
+                        let gap = b.x as i32 - (a.x as i32 + a.glyph.advance as i32);
+                        if gap < (vnch_writing::compose::SPACE as i32) / 2 && (first.0 - end.0).abs() <= 40 && (first.1 - end.1).abs() <= 40 {
+                            line(&mut c, end.0, end.1, first.0, first.1, q(GHOST));
+                        }
+                    }
+                }
+                prev = Some((p.item, l.px(*p.pts.last().unwrap())));
+            }
+        }
         for p in &paths {
-            for pt in &p.pts {
+            let mut py = 0;
+            for (i, pt) in p.pts.iter().enumerate() {
                 let (x, y) = l.px(*pt);
-                c.disc(x, y, l.pen_r, q(GHOST));
+                if i == 0 {
+                    py = y;
+                }
+                c.disc(x, y, radius_at(&l, f.slant, y, py), q(GHOST));
+                py = y;
             }
         }
         let mut n = 0usize;
         let mut last = None;
         'outer: for p in &paths {
-            for pt in &p.pts {
+            let mut py = 0;
+            for (i, pt) in p.pts.iter().enumerate() {
                 if n >= f.progress {
                     break 'outer;
                 }
                 let (x, y) = l.px(*pt);
-                c.disc(x, y, l.pen_r, q(f.ink.colour(p)));
+                if i == 0 {
+                    py = y;
+                }
+                c.disc(x, y, radius_at(&l, f.slant, y, py), q(f.ink.colour(p)));
+                py = y;
                 last = Some((x, y));
                 n += 1;
             }

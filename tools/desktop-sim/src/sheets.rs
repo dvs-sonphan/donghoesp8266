@@ -119,6 +119,7 @@ pub fn export(dir: &Path, font: &fontdue::Font) -> std::io::Result<Vec<String>> 
             clock_ms: Some(200_000),
             progress: if *frac >= 1.0 { usize::MAX } else { (total as f32 * frac) as usize },
             hidden: *hidden,
+            ligatures: false,
         };
         let img = screen::render(&f, font);
         let (x, y) = ((i % 4) * (screen::W * k + 16) + 8, 40 + (i / 4) * (screen::H * k + 40));

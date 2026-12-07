@@ -63,7 +63,10 @@ class WriteEngine {
   void drawGhost();
   void drawHidden();
   uint16_t inkColour(uint8_t item, uint8_t stroke) const;
-  void dot(int x, int y, uint16_t col);
+  void dot(int x, int y, uint16_t col, int r);
+  int radiusAt(int y, int prevY) const;
+  void drawIcon();
+  void drawLigatures();
   void pen(const vnch::Pen& p, bool replay);
   void finishStroke();
   void stepPen(uint32_t now);
@@ -98,7 +101,7 @@ class WriteEngine {
   uint16_t steps_ = 1, downs_ = 0;
   bool done_ = false, visible_ = false, held_ = false, penOn_ = false;
   vnch::Pen heldPen_ = {};
-  int lastX_ = 0, lastY_ = 0;
+  int lastX_ = 0, lastY_ = 0, lastR_ = 1;
   uint16_t lastCol_ = 0;
   int clockShown_ = -2;
   uint8_t fishShown_ = 255;

@@ -1,5 +1,6 @@
 #include "WriteEngine.h"
 #include "WriteIcon.h"
+#include "WriteIcons.h"
 #include "WriteWeb.h"
 
 #include <ArduinoJson.h>
@@ -167,7 +168,12 @@ uint16_t WriteEngine::inkColour(uint8_t item, uint8_t stroke) const {
   return MULTI[stroke % 3];
 }
 
-void WriteEngine::dot(int x, int y, uint16_t col) { tft_->fillCircle(x, y, lay_.penR, col); }
+// Slanted writing is calligraphic: thin on the way up, thick on the way down (screen y grows downward).
+int WriteEngine::radiusAt(int y, int prevY) const {
+  return slant_ && lay_.penR >= 2 && y <= prevY ? lay_.penR - 1 : lay_.penR;
+}
+
+void WriteEngine::dot(int x, int y, uint16_t col, int r) { tft_->fillCircle(x, y, r, col); }
 
 void WriteEngine::drawFish(int cx, int cy, bool on) {
   const uint16_t col = on ? FISH_ON : FISH_OFF;
@@ -201,12 +207,39 @@ void WriteEngine::drawHeader() {
   drawClock(true);
 }
 
+// A 24x24 picture for the words that have one (cá gà nhà lá nơ Mè), centred in the footer.
+void WriteEngine::drawIcon() {
+  static const char* const NAMES[WRITE_ICON_COUNT] = {"cá", "gà", "nhà", "lá", "nơ", "mè"};
+  if (ses_.hidden) return;
+  char w[24];
+  size_t n = 0;
+  for (; text_[n] && n < sizeof w - 1; n++) w[n] = (text_[n] >= 'A' && text_[n] <= 'Z') ? text_[n] + 32 : text_[n];
+  w[n] = 0;
+  int k = 0;
+  while (k < WRITE_ICON_COUNT && strcmp(w, NAMES[k])) k++;
+  if (k == WRITE_ICON_COUNT) return;
+  const int x0 = (SCREEN_W - 24) / 2, y0 = FOOT + 4;
+  for (int y = 0; y < 24; y++) {
+    uint8_t row[3];
+    memcpy_P(row, WRITE_ICON_BITS[k] + y * 3, 3);
+    const uint32_t v = ((uint32_t)row[0] << 16) | ((uint32_t)row[1] << 8) | row[2];
+    for (int x = 0; x < 24;) {
+      if (!(v >> (23 - x) & 1)) { x++; continue; }
+      int e = x;
+      while (e < 24 && (v >> (23 - e) & 1)) e++;
+      tft_->drawFastHLine(x0 + x, y0 + y, e - x, TEXT);
+      x = e;
+    }
+  }
+}
+
 void WriteEngine::drawFooter() {
   tft_->fillRect(0, FOOT, SCREEN_W, 320 - FOOT, BAR);
   tft_->drawFastHLine(0, FOOT, SCREEN_W, BAR_LINE);
   const int n = ink_ == INK_MULTI ? 3 : 1;
   for (int i = 0; i < n; i++)
     tft_->fillCircle(16 + i * 16, FOOT + 16, 5, ink_ == INK_MULTI ? MULTI[i] : ink_ == INK_PURPLE ? PURPLE : BLUE);
+  drawIcon();
   const int x0 = SCREEN_W - 24, y0 = FOOT + 8, y1 = FOOT + 24;
   for (int y = y0; y <= y1; y++) tft_->fillCircle(x0 + (slant_ ? (y1 - y) * 27 / 100 : 0), y, 1, TEXT);
 }
@@ -234,15 +267,41 @@ void WriteEngine::drawGrid() {
   }
 }
 
-void WriteEngine::drawGhost() {
+// Light connectors between the letters of a word (stages 3-4): from where one letter ends to where
+// the next begins. Only drawn when the gap is small (same word, not across a space).
+void WriteEngine::drawLigatures() {
+  if (lesson_ < 0 || lessonAt(lesson_).stage < 3 || line_.letters < 2) return;
   Animator a;
   a.begin(&line_, slant_, lay_.step16);
   Pen p;
-  int x, y;
+  int cur = -1, ex = 0, ey = 0, x, y;
+  while (a.next(p)) {
+    if (p.type == Pen::UP || (Kind)glyphAt(line_.items[p.item].glyph).kind != K_LETTER) continue;
+    lay_.px(p.x, p.y, x, y);
+    if (p.item != cur) {
+      if (cur >= 0) {
+        const int gap = line_.items[p.item].x - (line_.items[cur].x + glyphAt(line_.items[cur].glyph).advance);
+        if (gap < SPACE / 2 && abs(x - ex) <= 40 && abs(y - ey) <= 40) tft_->drawLine(ex, ey, x, y, GHOST);
+      }
+      cur = p.item;
+    }
+    ex = x;
+    ey = y;
+  }
+}
+
+void WriteEngine::drawGhost() {
+  drawLigatures();
+  Animator a;
+  a.begin(&line_, slant_, lay_.step16);
+  Pen p;
+  int x, y, py = 0;
   while (a.next(p))
     if (p.type != Pen::UP) {
       lay_.px(p.x, p.y, x, y);
-      dot(x, y, GHOST);
+      if (p.type == Pen::DOWN) py = y;
+      dot(x, y, GHOST, radiusAt(y, py));
+      py = y;
     }
 }
 
@@ -267,12 +326,14 @@ void WriteEngine::redraw() {
     a.begin(&line_, slant_, lay_.step16);
     Pen p;
     uint16_t col = 0;
-    int x, y;
+    int x, y, py = 0;
     for (uint32_t n = 0; n < pts_ && a.next(p);) {
       if (p.type == Pen::UP) continue;
       if (p.type == Pen::DOWN) col = inkColour(p.item, p.stroke);
       lay_.px(p.x, p.y, x, y);
-      dot(x, y, col);
+      if (p.type == Pen::DOWN) py = y;
+      dot(x, y, col, radiusAt(y, py));
+      py = y;
       n++;
     }
     penOn_ = false;
@@ -282,7 +343,7 @@ void WriteEngine::redraw() {
 }
 
 void WriteEngine::finishStroke() {
-  if (penOn_) dot(lastX_, lastY_, lastCol_);
+  if (penOn_) dot(lastX_, lastY_, lastCol_, lastR_);
   penOn_ = false;
 }
 
@@ -301,7 +362,9 @@ void WriteEngine::pen(const Pen& p, bool) {
     curItem_ = p.item;
     cue(p.stroke == 0 ? 0 : 1);
   }
-  tft_->fillCircle(x, y, lay_.penR, PEN_DOT);  // head: same radius as the ink, covered by the next point
+  if (p.type == Pen::DOWN) lastY_ = y;  // a stroke starts: no direction yet
+  lastR_ = radiusAt(y, lastY_);
+  tft_->fillCircle(x, y, lastR_, PEN_DOT);  // head: same radius as the ink, covered by the next point
   lastX_ = x;
   lastY_ = y;
   penOn_ = true;
