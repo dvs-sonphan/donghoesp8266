@@ -30,6 +30,7 @@ class WriteEngine {
   const char* celebrateClip(uint8_t i) const;
 
   // Button
+  void startNow(uint32_t now) { if (ses_.phase == vnch::PH_IDLE) beginSession(now); setNext(N_WRITE); }
   void reward(uint32_t now);      // +1 fish
   void nextLesson(uint32_t now);  // next lesson (course order)
   void stop();                    // back to Mè

@@ -21,6 +21,7 @@ using fs::Dir;
 
 #include <WiFiManager.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
 #include <LittleFS.h>
 #include "LunarDate.h"
 #include "me/MePet.h"
@@ -78,6 +79,7 @@ struct AlarmConfig {
   String note = "";
   bool enabled = false;
   bool sound = true;
+  bool study = false;  // "Học cùng Mè": Mè calls and bows, then Tập viết starts (no buzzer)
 };
 
 const int MAX_ALARMS = 5;
@@ -85,6 +87,7 @@ AlarmConfig alarmsList[MAX_ALARMS];
 int alarmCount = 0;
 
 bool isAlarmRinging = false;
+unsigned long studyAt = 0;  // when a "học cùng Mè" alarm starts Tập viết (0 = none)
 unsigned long alarmStopTimeout = 0; // Tự tắt sau 1 phút
 unsigned long alarmStartTime = 0;   // Để tính nhịp điệu còi
 unsigned long lastBuzzerToggle = 0;
@@ -158,7 +161,7 @@ const char index_html[] PROGMEM = R"rawliteral(
   </style>
 </head>
 <body>
-  <p><a href="/me" style="color:#FFD700;font-size:18px">&#128049; Điều khiển Mè</a></p>
+  <p><a href="/me" style="color:#FFD700;font-size:18px">&#128049; Điều khiển Mè</a> &nbsp; <a href="/write" style="color:#FFD700;font-size:18px">&#9999;&#65039; Tập viết</a></p>
   <h2>Settings</h2>
   <div class="card">
     <h3 style="color:#07E0; margin-top:0">Location</h3>
@@ -252,6 +255,7 @@ function syncLocal() {
       alarms[i].note = document.getElementById(`n_${i}`).value;
       alarms[i].enabled = document.getElementById(`e_${i}`).checked;
       alarms[i].sound = document.getElementById(`s_${i}`).checked;
+      alarms[i].study = document.getElementById(`y_${i}`).checked;
     }
   }
 }
@@ -287,6 +291,10 @@ function render() {
             <span>Sound Beep:</span>
             <label class="switch"><input type="checkbox" id="s_${i}" ${a.sound?'checked':''}><span class="slider"></span></label>
           </div>
+          <div class="switch-cont">
+            <span>Học cùng Mè (Mè gọi, không còi):</span>
+            <label class="switch"><input type="checkbox" id="y_${i}" ${a.study?'checked':''}><span class="slider"></span></label>
+          </div>
         </div>
       </div>
     `;
@@ -301,7 +309,7 @@ function addAlarm() {
   let df = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
   let tf = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
   
-  alarms.push({time:tf, date:df, note:"", enabled:true, sound:true});
+  alarms.push({time:tf, date:df, note:"", enabled:true, sound:true, study:false});
   openCards.push(true); // Open newly added alarm
   render();
 }
@@ -342,6 +350,7 @@ void saveAlarmConfig() {
         obj["note"] = alarmsList[i].note;
         obj["enabled"] = alarmsList[i].enabled;
         obj["sound"] = alarmsList[i].sound;
+        obj["study"] = alarmsList[i].study;
     }
     size_t n = serializeJson(doc, f);
     f.close();
@@ -370,6 +379,7 @@ void loadAlarmConfig() {
               alarmsList[i].note = doc[i]["note"] | "";
               alarmsList[i].enabled = doc[i]["enabled"] | false;
               alarmsList[i].sound = doc[i]["sound"] | true;
+              alarmsList[i].study = doc[i]["study"] | false;
           }
           Serial.print(F("Loaded Alarms count: ")); Serial.println(alarmCount);
       }
@@ -880,6 +890,16 @@ void updateClock() {
       for(int i=0; i<alarmCount; i++) {
           // Use alarmCheckTimeStr for 24-hour logic matching!
           if (alarmsList[i].enabled && alarmCheckTimeStr == alarmsList[i].time && currentDateStr == alarmsList[i].date && alarmCheckTimeStr != lastTriggeredMinute) {
+              if (alarmsList[i].study && me.ok() && !isAlarmRinging) {  // học cùng Mè: Mè gọi và cúi chào, không còi
+                  lastTriggeredMinute = alarmCheckTimeStr;
+                  screenOff = false;
+                  showMeScreen();
+                  me.act("bow", millis());
+                  if (me.settings().sound) me.playSound("trill", millis());
+                  studyAt = millis() + 9000;
+                  Serial.println(F("[study] Mè calls: study time"));
+                  continue;
+              }
               if (!isAlarmRinging) {
                   write.hide();
                   me.hide(millis()); // Mè nhường màn hình cho báo thức (và dừng tiếng kêu)
@@ -1079,6 +1099,7 @@ void setup() {
           obj["note"] = alarmsList[i].note;
           obj["enabled"] = alarmsList[i].enabled;
           obj["sound"] = alarmsList[i].sound;
+          obj["study"] = alarmsList[i].study;
       }
       String out;
       serializeJson(doc, out);
@@ -1099,6 +1120,7 @@ void setup() {
                   alarmsList[i].note = doc[i]["note"] | "";
                   alarmsList[i].enabled = doc[i]["enabled"] | false;
                   alarmsList[i].sound = doc[i]["sound"] | true;
+                  alarmsList[i].study = doc[i]["study"] | false;
               }
               saveAlarmConfig();
               
@@ -1228,6 +1250,7 @@ void setup() {
     server.send(302, "text/plain", "");
   });
 
+  if (MDNS.begin("me")) MDNS.addService("http", "tcp", 80);  // http://me.local/write
   write.begin(tft);
   write.attach(server, {writeSync, []() { return isAlarmRinging; }, [](uint8_t k) {
     if (me.ok() && me.settings().sound && !me.quietNow())
@@ -1609,6 +1632,7 @@ void loopBody() {
       digitalWrite(BUZZER_PIN, LOW); // Đảm bảo còi tắt (trừ khi Mè đang kêu)
   }
   me.soundTick(millis());
+  MDNS.update();
   
   if (needScreenRefresh && screenMode == SCREEN_WRITE && !isAlarmRinging) {
       needScreenRefresh = false;  // after an alarm: draw the page again
@@ -1638,5 +1662,9 @@ void loopBody() {
 
   // Mè: vẽ khung hình kế tiếp (quạt + mèo) khi đang ở màn hình Mè
   if (screenMode == SCREEN_ME && !isAlarmRinging) me.update(millis());
+  if (studyAt && (long)(millis() - studyAt) >= 0) {
+    studyAt = 0;
+    if (!isAlarmRinging) { write.startNow(millis()); writeSync(); }
+  }
   if (!isAlarmRinging) { write.update(millis()); writeSync(); }
 }

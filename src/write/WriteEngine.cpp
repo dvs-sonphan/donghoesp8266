@@ -1,4 +1,5 @@
 #include "WriteEngine.h"
+#include "WriteIcon.h"
 #include "WriteWeb.h"
 
 #include <ArduinoJson.h>
@@ -591,6 +592,13 @@ void WriteEngine::route(ESP8266WebServer& s) {
   s.on("/write", HTTP_GET, [this]() {
     srv_->send_P(200, PSTR("text/html; charset=utf-8"), WRITE_HTML);
   });
+  s.on("/manifest.json", HTTP_GET, [this]() {
+    srv_->send(200, "application/manifest+json",
+               "{\"name\":\"Tập viết cùng Mè\",\"short_name\":\"Tập viết\",\"start_url\":\"/write\",\"display\":\"standalone\","
+               "\"background_color\":\"#FDF8EC\",\"theme_color\":\"#F6EEDC\",\"lang\":\"vi\","
+               "\"icons\":[{\"src\":\"/icon.png\",\"sizes\":\"180x180\",\"type\":\"image/png\"}]}");
+  });
+  s.on("/icon.png", HTTP_GET, [this]() { srv_->send_P(200, PSTR("image/png"), (PGM_P)WRITE_ICON, sizeof WRITE_ICON); });
   s.on("/api/write", HTTP_GET, [this]() { sendState(*srv_); });
   s.on("/api/write", HTTP_POST, [this]() {
     JsonDocument d;

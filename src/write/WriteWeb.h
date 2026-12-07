@@ -10,6 +10,7 @@
 static const char WRITE_HTML[] WRITE_PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Tập viết cùng Mè</title>
+<link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon.png"><meta name="theme-color" content="#F6EEDC"><meta name="apple-mobile-web-app-capable" content="yes">
 <style>
 :root{--ink:#1B5E9E;--bg:#FDF8EC;--card:#fff;--line:#E2D6BC;--txt:#3a332b;--org:#D96B27}
 *{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--txt)}

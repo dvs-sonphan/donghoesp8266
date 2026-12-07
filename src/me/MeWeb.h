@@ -92,7 +92,7 @@ a{color:var(--acc)}
 <div class="seg"><button onclick="playClip()">▶ Diễn đoạn này</button></div>
 <div class="small" id="sys"></div>
 </div>
-<p class="small"><a href="/">⏰ Báo thức &amp; vị trí</a></p>
+<p class="small"><a href="/">⏰ Báo thức &amp; vị trí</a> · <a href="/write">✏️ Tập viết</a></p>
 <div class="toast" id="toast"></div>
 
 <script>

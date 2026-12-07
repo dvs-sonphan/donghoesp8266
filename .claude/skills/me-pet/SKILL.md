@@ -130,3 +130,20 @@ touch the band (builder asserts it).
 - `data/location.json` / `data/alarms.json` are personal and gitignored; `uploadfs` writes whatever
   is in `data/`, so keep local copies or the device falls back to the default city / no alarms.
 - The repo is public: never commit personal data.
+
+## Tập viết (writing mode, SCREEN_WRITE)
+Rust workspace `crates/vnch-writing` (no_std core) + `tools/desktop-sim` (web/PNG simulator) + `tools/asset-builder`
+(`emit-vnch` / `emit-web` / `emit-golden` / `check`). Rust cannot run on the ESP8266, so `src/write/VnchCore.*` is a
+C++ port (compose, animator, layout, session, scheduler) checked bit-for-bit against `tools/write/golden.txt`
+(`python3 tools/write/run_tests.py`; regenerate with `cargo run -p asset-builder -- emit-golden`; `cargo test` fails if
+VnchData.h / WriteWeb.h / golden.txt are stale). `src/write/WriteEngine.*` = TFT drawing + session + `/write`,
+`/api/write/*` (identical to the sim; compare with a request-by-request diff), persistence `/write_cfg.json`,
+`/write_prog.json`. Page: `web/write.html` → `WriteWeb.h`. Icon: `tools/write/make_icon.py`.
+- Button in SCREEN_WRITE: 1 tap +1 fish, 2 taps next lesson, hold 2 s back to Mè. Celebrate/break switch to Mè (`me.act`);
+  Mè "wake" (stretch) on breaks; after 15 min of writing Mè yawns and the session stops. Backlight ≥ 80 %, 70 % at 18–21h.
+- Alarm option "Học cùng Mè" (`study` in alarms.json): Mè trill + bow, Tập viết starts 9 s later, no buzzer.
+- Serial: `wr` (draw timings, cue counts), `wr tired` (pretend 15 min). mDNS `http://me.local/write`.
+- Measured: full redraw 75–110 ms, pen tick 0.25 ms avg (30 ms cadence), idle heap ~29 KB, writing heap min ~28 KB,
+  flash 617.6 KB (mDNS alone is +23 KB), static RAM 45.4 KB.
+- Gotcha: a POST body > ~3 KB makes ESP8266WebServer hold ~7 KB of heap until the next request (all routes, pre-existing).
+- Gotcha: `pkill -f <name>` in a Bash command kills the calling shell if the command line contains the name.
