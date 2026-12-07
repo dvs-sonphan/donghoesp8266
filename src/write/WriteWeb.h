@@ -31,6 +31,8 @@ button:active{transform:scale(.97)}button.on{background:var(--ink);color:#fff;bo
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}.row span{min-width:84px;font-size:14px}.row button{padding:8px 10px;font-size:14px}
 #custom{display:none;gap:6px;margin-top:6px}#custom input{flex:1;font:inherit;font-size:20px;padding:8px;border:1px solid var(--line);border-radius:10px}
 #err{color:#C83232;font-size:14px;min-height:1em}
+#sheet{display:none}
+@media print{body>*:not(#sheet){display:none!important}#sheet{display:block!important}#sheet svg{width:210mm;height:297mm}@page{size:A4;margin:0}}
 </style></head><body>
 <header><h1>✏️ Tập viết cùng Mè</h1><a href="/">🕰 Đồng hồ</a><a href="/me">🐱 Mè</a></header>
 <main>
@@ -42,12 +44,14 @@ button:active{transform:scale(.97)}button.on{background:var(--ink);color:#fff;bo
 <button onclick="act('celebrate')">🐱 Mè ăn mừng</button><button onclick="act('break')">☕ Nghỉ 1 phút</button>
 <button onclick="act('reveal')">👀 Hiện mẫu</button><button onclick="act('step')">👣 Nét kế</button>
 <button onclick="say()">🔊 Đọc</button><button onclick="act('stop')">⏹ Về Mè</button>
+<button onclick="act('quiz')">🎲 Đố chữ (2 phút)</button><button onclick="sheet()">🖨 In phiếu tập viết</button>
 </div>
 <div class="card"><div class="tabs" id="tabs"></div><div id="list"></div>
 <div id="custom"><input id="word" maxlength="24" placeholder="Tên bé, ba má, Mè…"><button onclick="custom()">Viết</button></div>
 <div id="mark" class="row"></div><div id="err"></div></div>
 <div class="card" id="opts"></div>
 </main>
+<div id="sheet"></div>
 <script>
 const $=id=>document.getElementById(id);
 const STAGES=["Nét cơ bản","Nguyên âm & Dấu","Số 0–9","Phụ âm & Tiếng","Phụ âm ghép","Gõ từ tự do"];
@@ -80,9 +84,9 @@ function spell(text,pre){return text.split(" ").filter(w=>w).map(w=>/\d/.test(w)
 function say(t){if(!("speechSynthesis" in window))return;const u=new SpeechSynthesisUtterance(t||$("sp").dataset.say||"");u.lang="vi-VN";u.rate=.8;
 const v=speechSynthesis.getVoices().find(v=>v.lang.startsWith("vi"));if(v)u.voice=v;speechSynthesis.cancel();speechSynthesis.speak(u)}
 // ---- page ----
-function draw(){const L=st.lesson||{};$("cur").textContent=L.title||"—";$("hint").textContent=L.hint||"";
-const word=L.isText?L.text:"",sp=word?spell(word,loc.style=="pre"):"";$("sp").textContent=sp?"🔊 "+sp:"";
-$("sp").dataset.say=word?(L.title+". "+sp.replace(/; /g,". ")):(L.title||"");
+function draw(){const L=st.lesson||{},q=st.quiz;$("cur").textContent=q?"🎲 Nghe và viết":(L.title||"—");$("hint").textContent=q?"Nghe Mè đọc rồi viết lên màn hình. Xong bấm “Hiện mẫu”.":(L.hint||"");
+const word=L.isText&&!q?L.text:"",sp=word?spell(word,loc.style=="pre"):"";$("sp").textContent=sp?"🔊 "+sp:"";
+$("sp").dataset.say=q?(L.text||""):word?(L.title+". "+sp.replace(/; /g,". ")):(L.title||"");
 $("fish").textContent="🐟".repeat(st.fish||0)+"○".repeat(Math.max(0,(st.goal||5)-(st.fish||0)));
 const ph={idle:"Chưa bắt đầu",writing:"Đang viết",celebrating:"Mè đang ăn mừng 🎉",break:"Nghỉ mắt ☕"}[st.phase]||"";
 const ms=st.remainingMs;$("ph").textContent=ph+(ms!=null&&st.phase=="writing"?" · còn "+Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0"):"")+(st.hidden?" · đang ẩn mẫu":"");
@@ -94,12 +98,26 @@ const c=Object.assign({},st.cfg||{},loc);$("opts").innerHTML=OPTS.map(([k,n,vs])
 `<button class="${c[k]===v?"on":""}" onclick='opt("${k}",${JSON.stringify(v)})'>${t}</button>`).join("")+"</div>").join("")}
 async function load(){try{st=await api("/api/write");err()}catch(e){err(e)}draw()}
 async function pick(i){tab=i;if(i<5&&!lessons[i]){try{lessons[i]=(await api("/api/write/curriculum?stage="+i)).map(l=>({...l,short:l.id.startsWith("S")&&i==0?l.id:l.id.startsWith("T_")?l.title.replace("Dấu ",""):l.text}))}catch(e){err(e)}}draw()}
-async function act(a){try{st=await api("/api/write",{action:a});err();if(a=="reward"&&loc.voice)say(["Giỏi lắm!","Bé viết đẹp quá!","Tuyệt vời!","Mè khen bé!"][Math.random()*4|0])}catch(e){err(e)}draw()}
+async function act(a){try{st=await api("/api/write",{action:a});err();if(a=="reward"&&loc.voice)say(["Giỏi lắm!","Bé viết đẹp quá!","Tuyệt vời!","Mè khen bé!"][Math.random()*4|0]);if(a=="quiz"&&loc.voice)say(st.lesson.text)}catch(e){err(e)}draw()}
 async function go(id){try{st=await api("/api/write/lesson",{id});err();if(loc.voice)say()}catch(e){err(e)}draw()}
 async function custom(){const t=$("word").value.trim();if(!t)return;try{st=await api("/api/write/lesson",{text:t});err();if(loc.voice)say()}catch(e){err(e)}draw()}
 async function opt(k,v){if(k=="voice"||k=="style"){loc[k]=v;localStorage.vnch=JSON.stringify(loc);draw();return}
 const b={};b[k]=v;try{st=await api("/api/write/config",b);err()}catch(e){err(e)}draw()}
 async function mark(i){prog[st.lesson.id]=i;try{await api("/api/write/progress",{id:st.lesson.id,state:i})}catch(e){err(e)}draw()}
+// ---- printable practice sheet (A4, 1 ô ly = 8 mm): a solid model, then dotted copies to trace ----
+async function sheet(){const L=st.lesson;if(!L||!L.text)return;
+let d;try{d=await api("/api/write/path?"+(L.isCustom?"text="+encodeURIComponent(L.text):"id="+encodeURIComponent(L.id))+"&slant="+((st.cfg||{}).slant||0))}catch(e){err(e);return}
+const U=.25,S=d.strokes.map(s=>({d:s.d,p:s.p.map(v=>v/16)}));let lo=1e9,hi=-1e9;S.forEach(s=>{for(let i=0;i<s.p.length;i+=2){lo=Math.min(lo,s.p[i]);hi=Math.max(hi,s.p[i])}});
+if(lo>hi)return;const w=(hi-lo)*U,pitch=w+8,n=Math.max(1,Math.floor(190/pitch)),T=24,RH=50,rows=5;let o="";
+for(let r=0;r<rows;r++){const y0=T+r*RH;
+for(let g=-64;g<=128;g+=32)o+=`<line x1="10" x2="200" y1="${y0+(128-g)*U}" y2="${y0+(128-g)*U}" stroke="${g?"#C2D4E6":"#5D7FA0"}" stroke-width="${g?.2:.5}"/>`;
+for(let x=10;x<=200;x+=32)o+=`<line y1="${y0}" y2="${y0+48}" x1="${x}" x2="${x}" stroke="#C2D4E6" stroke-width=".2"/>`;
+for(let k=0;k<n;k++){const ox=10+k*pitch+4-lo*U,solid=k==0&&r==0;
+S.forEach(s=>{const pts=[];for(let i=0;i<s.p.length;i+=2)pts.push((ox+s.p[i]*U).toFixed(2)+","+(y0+(128-s.p[i+1])*U).toFixed(2));
+o+=`<polyline points="${pts.join(" ")}" fill="none" stroke="${solid?(s.d?"#C83232":"#1B5E9E"):"#999"}" stroke-width="${solid?.7:.6}" stroke-linecap="round" stroke-linejoin="round"${solid?"":' stroke-dasharray="0.1 1.3"'}/>`;
+if(k<2)o+=`<circle cx="${pts[0].split(",")[0]}" cy="${pts[0].split(",")[1]}" r="${solid?1:.8}" fill="${solid?"#E53935":"#bbb"}"/>`})}}
+$("sheet").innerHTML=`<svg viewBox="0 0 210 297" xmlns="http://www.w3.org/2000/svg"><rect width="210" height="297" fill="#fff"/><text x="10" y="12" font-size="6" font-family="sans-serif">Tập viết: ${(L.title||L.text).replace(/[<&]/g,"")}</text><text x="120" y="12" font-size="4.5" font-family="sans-serif">Tên: ................................</text><text x="10" y="19" font-size="3.2" font-family="sans-serif" fill="#666">Đặt bút ở chấm đỏ, đi theo nét đậm rồi tô theo chấm.</text>${o}</svg>`;
+setTimeout(()=>window.print(),150)}
 (async()=>{try{prog=await api("/api/write/progress")}catch(e){}await load();await pick(st.lesson&&st.lesson.stage<5?st.lesson.stage:0);
 // live screen: only the desktop simulator serves it; on the clock the first request fails and polling stops
 const im=$("sim"),tick=()=>{im.src="/api/sim/screen.png?"+Date.now()};im.onload=()=>{im.style.display="block";setTimeout(tick,150)};

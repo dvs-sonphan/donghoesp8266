@@ -11,10 +11,11 @@
 class WriteEngine {
  public:
   // What the main loop must do after a call (one pending at a time).
-  enum Next : uint8_t { N_NONE, N_WRITE, N_ME, N_CELEBRATE, N_BREAK };
+  enum Next : uint8_t { N_NONE, N_WRITE, N_ME, N_CELEBRATE, N_BREAK, N_REST };
   struct Hooks {
     void (*sync)();   // called after a web request changed something: main reads take()
     bool (*alarm)();  // an alarm is ringing: actions are refused
+    void (*cue)(uint8_t kind);  // pacing sounds: 0 tick (pen down), 1 low (next stroke), 2 ting (letter done)
   };
 
   bool begin(TFT_eSPI& tft);
@@ -35,6 +36,7 @@ class WriteEngine {
 
   int printState(char* buf, size_t cap);
   void printStat();  // serial: draw timings
+  void debugTired() { writeMs_ = 15UL * 60000; }  // serial test: pretend 15 minutes passed
 
  private:
   enum Speed : uint8_t { SP_SLOW, SP_MED, SP_STEP };
@@ -45,6 +47,11 @@ class WriteEngine {
   const char* setCustom(const char* text, uint32_t now);
   const char* load(const char* text, int idx, uint32_t now);  // compose + layout; error text or nullptr
   void restartAnim();
+  void beginSession(uint32_t now);
+  void quizStart(uint32_t now);
+  void endQuiz(uint32_t now);
+  void itemDone();
+  void sendPath(ESP8266WebServer& s);
   // drawing
   void redraw();  // whole screen; the pen is replayed up to pts_ points
   void drawHeader();
@@ -73,7 +80,7 @@ class WriteEngine {
 
   TFT_eSPI* tft_ = nullptr;
   ESP8266WebServer* srv_ = nullptr;
-  Hooks hooks_ = {nullptr, nullptr};
+  Hooks hooks_ = {nullptr, nullptr, nullptr};
   vnch::Session ses_;
   vnch::Line line_;
   vnch::Layout lay_ = {};
@@ -96,6 +103,13 @@ class WriteEngine {
   uint8_t fishShown_ = 255;
 
   uint32_t redrawUs_ = 0, tickMaxUs_ = 0, tickSumUs_ = 0, ticks_ = 0;
+
+  vnch::Scheduler sched_;
+  bool quiz_ = false, quizNext_ = false;
+  uint32_t quizUntil_ = 0, writeMs_ = 0, lastUpd_ = 0;
+  int curItem_ = -1;
+  uint16_t cues_[3] = {0, 0, 0};
+  void cue(uint8_t k) { cues_[k]++; if (hooks_.cue) hooks_.cue(k); }
 
   Next next_ = N_NONE;
   uint8_t arg_ = 0;

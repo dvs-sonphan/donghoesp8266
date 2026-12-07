@@ -1229,7 +1229,10 @@ void setup() {
   });
 
   write.begin(tft);
-  write.attach(server, {writeSync, []() { return isAlarmRinging; }});
+  write.attach(server, {writeSync, []() { return isAlarmRinging; }, [](uint8_t k) {
+    if (me.ok() && me.settings().sound && !me.quietNow())
+      me.playSound(k == 0 ? "tick" : k == 1 ? "low" : "ting", millis());
+  }});
 
   server.begin();
   Serial.println(F("Web Server Started"));
@@ -1258,7 +1261,10 @@ void updateMeTimeAndBacklight() {
   me.setTime(valid, h * 60 + m, yday, eday);
   int pct = 100;  // đồng hồ / báo thức: luôn sáng
   if (screenMode == SCREEN_ME && !isAlarmRinging) pct = screenOff ? 0 : me.backlightPct(valid, h);
-  if (screenMode == SCREEN_WRITE && !isAlarmRinging) pct = max<int>(80, me.settings().blDay);  // writing: always bright
+  if (screenMode == SCREEN_WRITE && !isAlarmRinging) {  // writing: bright; 18-21h a little softer for the eyes
+    pct = max<int>(80, me.settings().blDay);
+    if (valid && h >= 18 && h < 21) pct = 70;
+  }
   if (screenWakeActive() && pct < 20) pct = 20;  // vừa bấm nút trong lúc tối: sáng 30 s
   setBacklight(pct);
 }
@@ -1293,7 +1299,7 @@ void writeSync() {
   WriteEngine::Next n;
   while ((n = write.take(arg)) != WriteEngine::N_NONE) {
     Serial.printf_P(PSTR("[write] -> %s %u heap %u\n"), n == WriteEngine::N_WRITE ? "write" : n == WriteEngine::N_ME ? "me" :
-                    n == WriteEngine::N_CELEBRATE ? "celebrate" : "break", arg, ESP.getFreeHeap());
+                    n == WriteEngine::N_CELEBRATE ? "celebrate" : n == WriteEngine::N_BREAK ? "break" : "rest", arg, ESP.getFreeHeap());
     switch (n) {
       case WriteEngine::N_WRITE: showWriteScreen(); break;
       case WriteEngine::N_ME: showMeScreen(); break;
@@ -1303,7 +1309,14 @@ void writeSync() {
         break;
       case WriteEngine::N_BREAK:
         showMeScreen();
-        if (!isAlarmRinging) me.act("walk", millis());
+        if (!isAlarmRinging) me.act("wake", millis());  // Mè stretches: a reminder for the child to stretch too
+        break;
+      case WriteEngine::N_REST:  // 15 minutes of writing: Mè yawns, enough for today
+        showMeScreen();
+        if (!isAlarmRinging) {
+          me.request(MePet::clipIndex("sit_yawn"), millis());
+          if (me.settings().sound && !me.quietNow()) me.playSound("yawn", millis());
+        }
         break;
       default: break;
     }
@@ -1524,6 +1537,7 @@ void loopBody() {
           else if (serialLine == "btn") { if (isAlarmRinging) stopAlarmByButton(); else if (screenDark()) wakeScreen(); else onTap(1); }
           else if (serialLine == "btn2") onTap(2);
           else if (serialLine == "wr") write.printStat();
+          else if (serialLine == "wr tired") write.debugTired();
           else if (serialLine == "btnhold") onSleepHold();
           else if (serialLine == "sys") printSys("cmd");
           serialLine = "";

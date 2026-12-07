@@ -104,6 +104,22 @@ class Animator {
 
 Layout layoutOf(const Line& line, uint8_t slantDeg);
 
+// ---- what to write next ---------------------------------------------------------------------------
+// Mini spaced repetition: lessons marked "hay viết ngược" (progress 2) come back at the start of a
+// session, one old lesson then two new ones, then only new ones in course order.
+struct Scheduler {
+  int cursor = 0;  // last course lesson that was new (the course continues after it)
+  int rev = -1;    // last lesson that was shown as a review
+  uint8_t n = 0;   // picks since the session started
+  void startSession() { n = 0; }
+  void chosen(int idx) { cursor = idx; }  // the parent picked a lesson
+  int next(const uint8_t* prog, int current);
+};
+
+// Words for the end-of-session guessing game (1-8 letters, all compose).
+constexpr int QUIZ_WORD_COUNT = 16;
+void quizWord(int i, char* out, size_t cap);
+
 // ---- lesson session -----------------------------------------------------------------------------
 struct Config {
   uint8_t goal = 5, pomoMin = 5, breakMin = 1;

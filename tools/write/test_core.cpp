@@ -56,6 +56,52 @@ static void sessionScenario(uint32_t seed, unsigned& evs, unsigned& hash) {
   hash = h;
 }
 
+static int checks = 0, failed = 0;
+#define CHECK(c, ...) do { checks++; if (!(c)) { failed++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+// Spaced repetition and the quiz words.
+static void testScheduler() {
+  uint8_t prog[VNCH_LESSON_COUNT] = {0};
+  Scheduler s;
+  s.chosen(0);
+  int a = s.next(prog, 0);
+  CHECK(a == 1, "no review lessons: course continues (%d)", a);
+  prog[10] = 2;
+  prog[20] = 2;
+  s = Scheduler();
+  s.chosen(5);
+  s.startSession();
+  int seq[6];
+  int cur = 5;
+  for (int i = 0; i < 6; i++) { seq[i] = s.next(prog, cur); cur = seq[i]; }
+  CHECK(seq[0] == 10 && seq[1] == 6 && seq[2] == 7 && seq[3] == 8 && seq[4] == 9 && seq[5] == 10,
+        "1 old + 2 new then new only: %d %d %d %d %d %d", seq[0], seq[1], seq[2], seq[3], seq[4], seq[5]);
+  s.startSession();
+  CHECK(s.next(prog, 10) == 20, "next session reviews the next old lesson");
+  s.startSession();
+  CHECK(s.next(prog, 20) == 10, "reviews rotate");
+  prog[20] = 0;  // only lesson 10 is marked, and it is the one on screen: nothing to review
+  Scheduler o;
+  o.cursor = 30;
+  CHECK(o.next(prog, 10) == 31, "the lesson on screen is not its own review");
+  // the course wraps
+  Scheduler w;
+  w.cursor = VNCH_LESSON_COUNT - 1;
+  w.n = 5;
+  CHECK(w.next(prog, 0) == 0, "wraps to the first lesson");
+  for (int i = 0; i < QUIZ_WORD_COUNT; i++) {
+    char t[40];
+    quizWord(i, t, sizeof t);
+    Line l;
+    CHECK(compose(t, l) == OK && l.letters >= 1 && l.letters <= 8, "quiz word %d '%s'", i, t);
+  }
+  char t[40];
+  quizWord(0, t, sizeof t);
+  CHECK(!strcmp(t, "cá"), "first word '%s'", t);
+  quizWord(15, t, sizeof t);
+  CHECK(!strcmp(t, "cờ"), "last word '%s'", t);
+}
+
 int main(int argc, char** argv) {
   FILE* f = fopen(argc > 1 ? argv[1] : "tools/write/golden.txt", "r");
   if (!f) { puts("cannot open golden"); return 2; }
@@ -120,6 +166,7 @@ int main(int argc, char** argv) {
       if (++bad <= 5) printf("MISMATCH %s slant %d\n want: %s\n got : %s\n", hexs, slant, buf + off, got.c_str());
     }
   }
-  printf("%d cases, %d mismatches\n", lines, bad);
-  return bad ? 1 : 0;
+  testScheduler();
+  printf("%d cases, %d mismatches; %d checks, %d failed\n", lines, bad, checks, failed);
+  return bad || failed ? 1 : 0;
 }

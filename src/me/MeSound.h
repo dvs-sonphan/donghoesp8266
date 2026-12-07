@@ -14,6 +14,9 @@ enum MeSnd : uint8_t {
   SND_SNEEZE,    // "ít-xì"
   SND_SURPRISE,  // quick rising squeak
   SND_AAA,       // "aaa" into the fan: steady voice chopped by the blades
+  SND_TICK,      // Tập viết: pen set down (short click)
+  SND_LOW,       // Tập viết: the next stroke of a letter (low blip)
+  SND_TING,      // Tập viết: a letter is finished (two-note bell)
   SND_COUNT
 };
 extern const char* const ME_SND_NAMES[SND_COUNT];

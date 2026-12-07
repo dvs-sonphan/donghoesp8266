@@ -526,7 +526,7 @@ void MePet::command(const String& cmd, uint32_t now) {
   } else if (cmd.startsWith("me snd ")) {
     String a = cmd.substring(7);
     a.trim();
-    if (!playSound(a.c_str(), now)) Serial.println(F("[me] sounds: meow mew trill purr yawn nom sneeze surprise aaa"));
+    if (!playSound(a.c_str(), now)) Serial.println(F("[me] sounds: meow mew trill purr yawn nom sneeze surprise aaa tick low ting"));
   } else {
     Serial.println(F("[me] commands: me play <clip> | me act <a> | me snd <s> | me fan <0-3|auto> | "
                      "me model <0-3|auto> | me sky <HH:MM|auto> | me stat"));

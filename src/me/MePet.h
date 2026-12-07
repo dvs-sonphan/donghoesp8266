@@ -53,6 +53,7 @@ class MePet {
   void soundTick(uint32_t now) { snd_.tick(now); }
   void stopSound() { snd_.stop(); }
   bool soundBusy() const { return snd_.busy(); }
+  bool quietNow() const { return quiet(); }
   static int clipIndex(const char* name);
 
   struct Settings {

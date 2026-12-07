@@ -1,7 +1,8 @@
 #include "MeSound.h"
 
 const char* const ME_SND_NAMES[SND_COUNT] = {"none", "meow", "mew",      "trill", "purr",
-                                             "yawn", "nom",  "sneeze",   "surprise", "aaa"};
+                                             "yawn", "nom",  "sneeze",   "surprise", "aaa",
+                                             "tick", "low",  "ting"};
 
 static const MeSeg S_MEOW[] = {{650, 950, 110, 0}, {950, 1050, 140, 0}, {1050, 600, 280, 0}};
 static const MeSeg S_MEW[] = {{1300, 1600, 60, 0}, {1600, 1100, 130, 0}};
@@ -15,6 +16,10 @@ static const MeSeg S_SNEEZE[] = {{1800, 2400, 90, 0}, {0, 0, 70, 0}, {2500, 4500
 static const MeSeg S_SURPRISE[] = {{1400, 2300, 90, 0}, {2300, 2100, 60, 0}};
 static const MeSeg S_AAA[] = {{700, 720, 1600, 14}};
 
+static const MeSeg S_TICK[] = {{2400, 2200, 15, 0}};
+static const MeSeg S_LOW[] = {{360, 300, 70, 0}};
+static const MeSeg S_TING[] = {{2100, 2100, 70, 0}, {3150, 3150, 170, 0}};
+
 struct SeqDef {
   const MeSeg* seg;
   uint8_t n;
@@ -22,7 +27,8 @@ struct SeqDef {
 #define SEQ(a) {a, (uint8_t)(sizeof(a) / sizeof(a[0]))}
 static const SeqDef SEQS[SND_COUNT] = {
     {nullptr, 0}, SEQ(S_MEOW), SEQ(S_MEW),    SEQ(S_TRILL),    SEQ(S_PURR),
-    SEQ(S_YAWN),  SEQ(S_NOM),  SEQ(S_SNEEZE), SEQ(S_SURPRISE), SEQ(S_AAA)};
+    SEQ(S_YAWN),  SEQ(S_NOM),  SEQ(S_SNEEZE), SEQ(S_SURPRISE), SEQ(S_AAA),
+    SEQ(S_TICK),  SEQ(S_LOW),  SEQ(S_TING)};
 
 void MeSoundSeq::start(MeSnd s, uint8_t modHz) {
   snd_ = s < SND_COUNT ? s : SND_NONE;

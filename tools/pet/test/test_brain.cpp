@@ -227,7 +227,8 @@ static void testSound() {
     MeSoundSeq q;
     q.start((MeSnd)s);
     uint32_t dur = MeSoundSeq::durationMs((MeSnd)s);
-    CHECK(dur >= 100 && dur <= 2000, "%s duration %u", ME_SND_NAMES[s], (unsigned)dur);
+    const bool cue = s >= SND_TICK;  // Tập viết pacing cues are short on purpose
+    CHECK(dur >= (cue ? 10u : 100u) && dur <= 2000, "%s duration %u", ME_SND_NAMES[s], (unsigned)dur);
     int audible = 0;
     for (uint32_t t = 0; t < dur; t += 3) {
       uint16_t f;
@@ -237,7 +238,7 @@ static void testSound() {
         CHECK(f >= 100 && f <= 5000, "%s freq %u at %u", ME_SND_NAMES[s], f, (unsigned)t);
       }
     }
-    CHECK(audible > 10, "%s nearly silent", ME_SND_NAMES[s]);
+    CHECK(audible > (cue ? 3 : 10), "%s nearly silent", ME_SND_NAMES[s]);
     uint16_t f;
     CHECK(!q.at(dur, f) && f == 0 && q.playing() == SND_NONE, "%s does not end", ME_SND_NAMES[s]);
   }

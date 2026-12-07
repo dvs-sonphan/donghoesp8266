@@ -472,6 +472,40 @@ Event Session::tick(uint32_t now) {
   return {};
 }
 
+// ---------------------------------------------------------------------------------------- scheduler
+int Scheduler::next(const uint8_t* prog, int current) {
+  if (n == 0) {
+    for (int k = 1; k <= VNCH_LESSON_COUNT; k++) {
+      int i = (rev + k + VNCH_LESSON_COUNT) % VNCH_LESSON_COUNT;
+      if (prog[i] == 2 && i != current) {
+        rev = i;
+        n = 1;
+        return i;
+      }
+    }
+  }
+  if (n < 255) n++;
+  cursor = (cursor + 1) % VNCH_LESSON_COUNT;
+  return cursor;
+}
+
+static const char QUIZ_WORDS[] VNCH_PROGMEM =
+    "cá\0gà\0nhà\0lá\0nơ\0mẹ\0ba\0bé\0mè\0hoa\0mưa\0nắng\0trăng\0sao\0cây\0cờ";
+
+void quizWord(int i, char* out, size_t cap) {
+  const char* p = QUIZ_WORDS;
+  for (i = i % QUIZ_WORD_COUNT; i > 0; i--) {
+    while (VNCH_READ8((const uint8_t*)p++)) {}
+  }
+  size_t n = 0;
+  for (; n + 1 < cap; n++) {
+    char c = (char)VNCH_READ8((const uint8_t*)p + n);
+    if (!c) break;
+    out[n] = c;
+  }
+  out[n] = 0;
+}
+
 // ---------------------------------------------------------------------------------------- lessons
 const char* lessonStr(uint16_t off) { return &VNCH_STR[off]; }
 

@@ -7,9 +7,10 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
+use vnch_writing::animator::{Animator, Pen};
 use vnch_writing::compose::{compose, ComposeError, Line};
 use vnch_writing::curriculum::{self, STAGE_CUSTOM};
-use vnch_writing::glyphs;
+use vnch_writing::glyphs::{self, Kind};
 use vnch_writing::session::{Config, Event, Phase, Session, BREAK_CLIP};
 
 use crate::canvas::{Canvas, Rgb};
@@ -61,6 +62,33 @@ struct Sim {
     clip: &'static str,
     progress: BTreeMap<String, u8>,
     font: fontdue::Font,
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn compose_message(e: ComposeError) -> &'static str {
+    match e {
+        ComposeError::Unsupported(_) => "có chữ không phải tiếng Việt (f, j, w, z…)",
+        ComposeError::BadMark(_) => "dấu đặt sai chỗ",
+        ComposeError::TooLong => "dài quá",
+        ComposeError::Empty => "trống",
+    }
 }
 
 fn bad(msg: &str) -> (u16, Value) {
@@ -226,12 +254,7 @@ impl Sim {
                     return bad("id or text?");
                 };
                 if let Err(e) = self.set_lesson(l) {
-                    return bad(match e {
-                        ComposeError::Unsupported(_) => "có chữ không phải tiếng Việt (f, j, w, z…)",
-                        ComposeError::BadMark(_) => "dấu đặt sai chỗ",
-                        ComposeError::TooLong => "dài quá",
-                        ComposeError::Empty => "trống",
-                    });
+                    return bad(compose_message(e));
                 }
                 let now = self.now();
                 self.session.resume(now);
@@ -278,6 +301,39 @@ impl Sim {
                 self.session.set_config(c);
                 self.restart_anim();
                 (200, self.state())
+            }
+            (Method::Get, "/api/write/path") => {
+                let q = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(n, _)| *n == k).map(|(_, v)| percent_decode(v)));
+                let slant = q("slant").map_or(self.slant, |s| if s == "15" { 15 } else { 0 });
+                let line = if let Some(id) = q("id") {
+                    match curriculum::by_id(&id) {
+                        Some(l) => compose(l.text),
+                        None => return bad("unknown lesson"),
+                    }
+                } else if let Some(t) = q("text") {
+                    compose(&t)
+                } else {
+                    Ok(self.line.clone())
+                };
+                let line = match line {
+                    Ok(l) => l,
+                    Err(e) => return bad(compose_message(e)),
+                };
+                let items: Vec<_> = line.items().collect();
+                let mut strokes: Vec<Value> = Vec::new();
+                let mut pts: Vec<i32> = Vec::new();
+                let mut dia = false;
+                for ev in Animator::new(&line, slant, 16) {
+                    match ev {
+                        Pen::Down { x, y, item, .. } => {
+                            dia = matches!(items[item as usize].glyph.kind, Kind::Mark | Kind::Tone);
+                            pts = vec![x, y];
+                        }
+                        Pen::To { x, y } => pts.extend([x, y]),
+                        Pen::Up => strokes.push(json!({ "d": dia as u8, "p": pts })),
+                    }
+                }
+                (200, json!({ "strokes": strokes }))
             }
             (Method::Get, "/api/write/progress") => (200, json!(self.progress)),
             (Method::Post, "/api/write/progress") => {

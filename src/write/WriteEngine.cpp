@@ -16,7 +16,7 @@ constexpr uint16_t PAPER = C(0xFDF8EC), LINE_THIN = C(0xC2D4E6), LINE_BASE = C(0
                    BAR = C(0xF6EEDC), BAR_LINE = C(0xE2D6BC), FISH_ON = C(0xF08A24), FISH_OFF = C(0xC9BFA8),
                    TEXT = C(0x4A4036), EYE = C(0x3A2A1A);
 constexpr uint16_t MULTI[3] = {C(0x1B5E9E), C(0xD96B27), C(0x2E8B57)};
-constexpr uint32_t TICK_MS = 30;
+constexpr uint32_t TICK_MS = 30, TIRED_MS = 15UL * 60000, QUIZ_MS = 120000;
 constexpr size_t MAX_BODY = 3072;
 const char CLIPS[6][10] PROGMEM = {"feed", "jump", "butterfly", "pounce", "bow", "zoom"};
 
@@ -120,10 +120,21 @@ const char* WriteEngine::setCustom(const char* raw, uint32_t now) {
 
 void WriteEngine::nextLesson(uint32_t now) {
   if (lesson_ < 0) restartAnim();
-  else setCourse(lessonNext(lesson_), now);
+  else setCourse(sched_.next(prog_, lesson_), now);
+}
+
+void WriteEngine::beginSession(uint32_t now) {
+  ses_.start(now);
+  sched_.startSession();
+  writeMs_ = 0;
+  lastUpd_ = now;
+  restartAnim();
 }
 
 void WriteEngine::restartAnim() {
+  quiz_ = quizNext_;
+  quizNext_ = false;
+  curItem_ = -1;
   lay_ = layoutOf(line_, slant_);
   anim_.begin(&line_, slant_, lay_.step16);
   pts_ = 0;
@@ -131,6 +142,11 @@ void WriteEngine::restartAnim() {
   downs_ = 0;
   done_ = held_ = penOn_ = false;
   ses_.reveal();
+  if (quiz_) {  // guessing game: blank grid and "?" until the parent reveals the model
+    ses_.hidden = true;
+    done_ = true;
+    quizUntil_ = millis() + QUIZ_MS;
+  }
   lastTick_ = millis();
   if (visible_) redraw();
 }
@@ -280,12 +296,22 @@ void WriteEngine::pen(const Pen& p, bool) {
   if (p.type == Pen::DOWN) {
     lastCol_ = inkColour(p.item, p.stroke);
     downs_++;
+    if (curItem_ >= 0 && p.item != curItem_) itemDone();
+    curItem_ = p.item;
+    cue(p.stroke == 0 ? 0 : 1);
   }
   tft_->fillCircle(x, y, lay_.penR, PEN_DOT);  // head: same radius as the ink, covered by the next point
   lastX_ = x;
   lastY_ = y;
   penOn_ = true;
   pts_++;
+}
+
+// A letter or digit (not a mark or tone) has all its strokes written: a little bell.
+void WriteEngine::itemDone() {
+  if (curItem_ < 0) return;
+  const Kind k = (Kind)glyphAt(line_.items[curItem_].glyph).kind;
+  if (k == K_LETTER || k == K_DIGIT) cue(2);
 }
 
 void WriteEngine::stepPen(uint32_t now) {
@@ -296,6 +322,8 @@ void WriteEngine::stepPen(uint32_t now) {
       p = heldPen_;
     } else if (!anim_.next(p)) {
       finishStroke();
+      itemDone();
+      curItem_ = -1;
       done_ = true;
       ses_.drawn(now);
       return;
@@ -321,7 +349,12 @@ void WriteEngine::handle(const Event& e, uint32_t now) {
     case EV_BREAK_START: setNext(N_BREAK); break;
     case EV_NEXT:
       nextLesson(now);
-      setNext(N_WRITE);
+      if (writeMs_ >= TIRED_MS) {  // 15 minutes of writing: Mè yawns, time to stop
+        ses_.stop();
+        setNext(N_REST);
+      } else {
+        setNext(N_WRITE);
+      }
       break;
     case EV_BREAK_END:
       restartAnim();
@@ -336,7 +369,10 @@ void WriteEngine::handle(const Event& e, uint32_t now) {
 
 void WriteEngine::update(uint32_t now) {
   if (ses_.phase == PH_IDLE) return;
+  if (ses_.phase == PH_WRITING) writeMs_ += now - lastUpd_;
+  lastUpd_ = now;
   handle(ses_.tick(now), now);
+  if (quiz_ && (int32_t)(now - quizUntil_) >= 0) endQuiz(now);
   if (!visible_ || ses_.phase != PH_WRITING) return;
   if (ses_.fish != fishShown_) drawHeader();
   drawClock(false);
@@ -351,16 +387,29 @@ void WriteEngine::update(uint32_t now) {
 }
 
 void WriteEngine::printStat() {
-  Serial.printf_P(PSTR("[write] lesson %d '%s' pts %lu done %d fish %u/%u redraw %lu us, tick avg %lu max %lu us (n %lu)\n"), lesson_,
+  Serial.printf_P(PSTR("[write] lesson %d '%s' pts %lu done %d fish %u/%u redraw %lu us, tick avg %lu max %lu us (n %lu) cues tick %u low %u ting %u quiz %d\n"), lesson_,
                   text_, (unsigned long)pts_, done_, ses_.fish, ses_.cfg.goal, (unsigned long)redrawUs_,
-                  (unsigned long)(ticks_ ? tickSumUs_ / ticks_ : 0), (unsigned long)tickMaxUs_, (unsigned long)ticks_);
+                  (unsigned long)(ticks_ ? tickSumUs_ / ticks_ : 0), (unsigned long)tickMaxUs_, (unsigned long)ticks_, cues_[0], cues_[1],
+                  cues_[2], quiz_);
   tickMaxUs_ = tickSumUs_ = ticks_ = 0;
+}
+
+void WriteEngine::endQuiz(uint32_t) { restartAnim(); }  // shows the model and writes it
+
+void WriteEngine::quizStart(uint32_t now) {
+  char w[24];
+  quizWord((int)((now / 13 + ses_.fish * 5 + lesson_ + 16) % QUIZ_WORD_COUNT), w, sizeof w);
+  if (!strcmp(w, text_)) quizWord((int)((now / 13 + 1) % QUIZ_WORD_COUNT), w, sizeof w);
+  if (ses_.phase == PH_IDLE) beginSession(now);
+  quizNext_ = true;
+  if (load(w, -1, now)) quizNext_ = false;  // (cannot happen: the words are tested)
+  else if (ses_.phase != PH_WRITING) ses_.resume(now);
+  setNext(N_WRITE);
 }
 
 void WriteEngine::reward(uint32_t now) {
   if (ses_.phase == PH_IDLE) {
-    ses_.start(now);
-    restartAnim();
+    beginSession(now);
     setNext(N_WRITE);
   }
   Event e = ses_.reward(now);
@@ -454,6 +503,8 @@ int WriteEngine::printState(char* buf, size_t cap) {
   else w.s("null");
   w.s(",\"hidden\":");
   w.s(ses_.hidden ? "true" : "false");
+  w.s(",\"quiz\":");
+  w.s(quiz_ ? "true" : "false");
   w.s(",\"lesson\":{\"id\":");
   VnchLesson l = {};
   if (lesson_ >= 0) {
@@ -548,8 +599,7 @@ void WriteEngine::route(ESP8266WebServer& s) {
     if (!a) return fail(*srv_, 400, "action?");
     const uint32_t now = millis();
     if (!strcmp(a, "start")) {
-      ses_.start(now);
-      restartAnim();
+      beginSession(now);
       setNext(N_WRITE);
     } else if (!strcmp(a, "stop")) {
       stop();
@@ -567,8 +617,13 @@ void WriteEngine::route(ESP8266WebServer& s) {
     } else if (!strcmp(a, "break")) {
       handle(ses_.takeBreak(now), now);
     } else if (!strcmp(a, "reveal")) {
-      ses_.reveal();
-      redraw();
+      if (quiz_) endQuiz(now);
+      else {
+        ses_.reveal();
+        redraw();
+      }
+    } else if (!strcmp(a, "quiz")) {
+      quizStart(now);
     } else {
       return fail(*srv_, 400, "unknown action");
     }
@@ -584,12 +639,18 @@ void WriteEngine::route(ESP8266WebServer& s) {
       int i = lessonById(d["id"].as<const char*>());
       if (i < 0) return fail(*srv_, 400, "unknown lesson");
       err = setCourse(i, now);
+      if (!err) sched_.chosen(i);
     } else if (d["text"].is<const char*>()) {
       err = setCustom(d["text"].as<const char*>(), now);
     } else {
       return fail(*srv_, 400, "id or text?");
     }
     if (err) return fail(*srv_, 400, err);
+    if (ses_.phase == PH_IDLE) {
+      sched_.startSession();
+      writeMs_ = 0;
+      lastUpd_ = now;
+    }
     ses_.resume(now);
     setNext(N_WRITE);
     sendState(*srv_);
@@ -630,6 +691,7 @@ void WriteEngine::route(ESP8266WebServer& s) {
     saveCfg();
     sendState(*srv_);
   });
+  s.on("/api/write/path", HTTP_GET, [this]() { sendPath(*srv_); });
   s.on("/api/write/progress", HTTP_GET, [this]() {
     srv_->setContentLength(CONTENT_LENGTH_UNKNOWN);
     srv_->send(200, "application/json", "");
@@ -686,4 +748,71 @@ void WriteEngine::route(ESP8266WebServer& s) {
     srv_->sendContent("]");
     srv_->sendContent("");
   });
+}
+
+// Pen path of a lesson (or any text) for the printable sheets: strokes as x,y pairs in 1/16 glyph
+// units (y up, slant applied), one point per glyph unit.
+void WriteEngine::sendPath(ESP8266WebServer& s) {
+  Line* l = &line_;
+  Line* own = nullptr;
+  uint8_t slant = slant_;
+  if (s.hasArg("slant")) slant = s.arg("slant").toInt() == 15 ? 15 : 0;
+  if (s.hasArg("id") || s.hasArg("text")) {
+    char t[sizeof text_];
+    if (s.hasArg("id")) {
+      int i = lessonById(s.arg("id").c_str());
+      if (i < 0) return fail(s, 400, "unknown lesson");
+      copyP(t, lessonStr(lessonAt(i).text), sizeof t);
+    } else {
+      strlcpy(t, s.arg("text").c_str(), sizeof t);
+    }
+    own = new Line;
+    if (!own) return fail(s, 503, "no memory");
+    Err e = compose(t, *own);
+    if (e) {
+      delete own;
+      return fail(s, 400, e == E_UNSUPPORTED ? "có chữ không phải tiếng Việt (f, j, w, z…)" : e == E_BADMARK ? "dấu đặt sai chỗ" : e == E_TOOLONG ? "dài quá" : "trống");
+    }
+    l = own;
+  }
+  s.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  s.send(200, "application/json", "");
+  char b[260];
+  size_t n = 0;
+  auto flush = [&]() {
+    if (n) {
+      b[n] = 0;
+      s.sendContent(b);
+      n = 0;
+    }
+  };
+  auto put = [&](const char* t) {
+    size_t len = strlen(t);
+    if (n + len >= sizeof b - 1) flush();
+    memcpy(b + n, t, len);
+    n += len;
+  };
+  put("{\"strokes\":[");
+  Animator a;
+  a.begin(l, slant, 16);
+  Pen p;
+  bool first = true;
+  char t[24];
+  while (a.next(p)) {
+    if (p.type == Pen::DOWN) {
+      const Kind k = (Kind)glyphAt(l->items[p.item].glyph).kind;
+      snprintf(t, sizeof t, "%s{\"d\":%d,\"p\":[%ld,%ld", first ? "" : ",", k == K_MARK || k == K_TONE, (long)p.x, (long)p.y);
+      put(t);
+      first = false;
+    } else if (p.type == Pen::TO) {
+      snprintf(t, sizeof t, ",%ld,%ld", (long)p.x, (long)p.y);
+      put(t);
+    } else {
+      put("]}");
+    }
+  }
+  put("]}");
+  flush();
+  s.sendContent("");
+  delete own;
 }
