@@ -12,6 +12,7 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+import catmodel
 from catmodel import FAN_BAND_H, S, W, background
 
 BH = FAN_BAND_H
@@ -123,8 +124,31 @@ def place_disc(band, disc, cx, cy, yaw_deg, pitch=0.92):
     band.alpha_composite(nd, (int(_s(cx) - nd.size[0] / 2), int(_s(cy) - nd.size[1] / 2)))
 
 
+_KEY = False  # True: draw on black, to matte the fan out of its wall (see render_pair)
+
+
 def new_band():
+    if _KEY:
+        return Image.new("RGBA", (_s(W), _s(BH)), (0, 0, 0, 255))
     return background().crop((0, 0, _s(W), _s(BH))).copy()
+
+
+def render_pair(model, speed, ai, phase, blur):
+    """(day, night) band images of one fan state. Night: the fan matted out of the day wall
+    (rendered again on black: alpha = 1 - (day - black) / wall), moonlit, on the night wall."""
+    global _KEY
+    day = model.render(speed, ai, phase, blur)
+    _KEY = True
+    try:
+        key = model.render(speed, ai, phase, blur)
+    finally:
+        _KEY = False
+    d, k = day.astype(np.float32), key.astype(np.float32)
+    wd = np.asarray(catmodel.render_scene(False))[:BH].astype(np.float32)
+    wn = np.asarray(catmodel.render_scene(False, night=True))[:BH].astype(np.float32)
+    a = np.clip(1 - ((d - k) / np.maximum(wd, 1)).mean(-1, keepdims=True), 0, 1)
+    night = k * np.array(catmodel.NIGHT_TINT, np.float32) + (1 - a) * wn
+    return day, np.clip(night + 0.5, 0, 255).astype(np.uint8)
 
 
 def finish(band):
@@ -143,6 +167,7 @@ def leds(d, x, y, speed, vertical=True, gap=9):
 class Wall:
     """Quạt treo tường: top-left, oscillating, pull cord, 3-light control box."""
     name = "wall"
+    window = (148, 9, 78, 68)  # x, y, w, h: the sky window (drawn by the firmware, MeSky), clear wall only
     wdir = 1
     yaws = [5, 18, 30, 42, 55]
     aim = [0.0, 0.0, 0.4, 0.8, 1.0]  # breeze strength at Mè per angle index
@@ -172,6 +197,7 @@ class Wall:
 class Ceiling:
     """Quạt trần: three wooden blades in perspective, wall dial regulator."""
     name = "ceil"
+    window = (144, 52, 84, 37)  # x, y, w, h: the sky window (drawn by the firmware, MeSky), clear wall only
     wdir = 0
     yaws = [0]
     aim = [1.0]
@@ -227,6 +253,7 @@ class Ceiling:
 class Desk:
     """Quạt bàn on a shelf, top-right, oscillating, 4 piano keys (0-3)."""
     name = "desk"
+    window = (16, 9, 78, 68)  # x, y, w, h: the sky window (drawn by the firmware, MeSky), clear wall only
     wdir = -1
     yaws = [5, 18, 30, 42, 55]
     aim = [0.0, 0.0, 0.4, 0.8, 1.0]
@@ -256,6 +283,7 @@ class Desk:
 class Box:
     """Quạt hộp on a shelf, top-left; the round louver rotates, blades blur behind it."""
     name = "box"
+    window = (150, 9, 78, 68)  # x, y, w, h: the sky window (drawn by the firmware, MeSky), clear wall only
     wdir = 1
     yaws = [0]
     aim = [0.8]

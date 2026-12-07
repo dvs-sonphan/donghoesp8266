@@ -47,6 +47,22 @@ if p.returncode != 0 or got != want:
 else:
     print(f"decoder OK: {len(got)} screens bit-exact")
 
+# ---- sky window (MeSky): checks + contact sheet .out/sky.png for a visual check ----
+exe = build("test_sky", [T / "test_sky.cpp", ROOT / "src/me/MeSky.cpp"])
+p = subprocess.run([str(exe)], capture_output=True)
+sys.stderr.write(p.stderr.decode())
+if p.returncode != 0:
+    print("sky FAIL")
+    ok = False
+else:
+    (OUT / "sky.ppm").write_bytes(p.stdout)
+    try:
+        from PIL import Image
+        Image.open(OUT / "sky.ppm").save(OUT / "sky.png")
+    except ImportError:
+        pass
+    print(f"sky OK (contact sheet {OUT / 'sky.png'})")
+
 # ---- brain / env (if present) ----
 for name, srcs in (("test_brain", ["test_brain.cpp", "../../../src/me/MeBrain.cpp", "../../../src/me/MeEnv.cpp",
                                   "../../../src/me/MeSound.cpp"]),):

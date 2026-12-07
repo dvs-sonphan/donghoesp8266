@@ -6,7 +6,11 @@ Outputs
                           blocks; 60 separate files wasted ~250 KB). Layout:
                             "MEPK" | 16-byte ASCII version | u32 payload length | blobs
                           blobs (offsets/lengths are in MeAssets.h, relative to the file start):
-                            pal          256 x u16 RGB565 (native value, little-endian)
+                            pal          256 x u16 RGB565 (native value, little-endian), day
+                            paln         the same 256 indices at night (the light off, moonlight):
+                                         every picture is rendered by day and by night with the same
+                                         shapes, and the palette is quantized on (day, night) pairs.
+                                         The firmware blends pal -> paln at dusk / dawn.
                             <clip>       MEC2 clip
                             r_<POSE>     rest image of the cat area (1-frame MEC2)
                             fan_<model>  MEF1 fan file
@@ -95,10 +99,10 @@ def key_of(p):
 
 
 def _render_job(item):
+    """-> key, (day, night) RGB images of a pose."""
     k, p = item
-    if k[0] == NOBUSH:  # sprite frames: plain wall, the firmware puts the room back
-        return k, np.asarray(catmodel.render(p, bush=False))
-    return k, np.asarray(catmodel.render(p))
+    bush = k[0] != NOBUSH  # sprite frames: plain wall, the firmware puts the room back
+    return k, tuple(np.asarray(catmodel.render(p, bush=bush, night=n)) for n in (False, True))
 
 
 NOBUSH = ("~nobush", 1)  # first element of a sprite render key (sorts after pose params)
@@ -110,7 +114,7 @@ def sprite_key(p):
 
 def _fan_job(item):
     mi, sp, ai, phase, blur = item
-    return item, fans.MODELS[mi].render(sp, ai, phase, blur)
+    return item, fans.render_pair(fans.MODELS[mi], sp, ai, phase, blur)
 
 
 def diff_rect(imgs, ref):
@@ -139,30 +143,146 @@ def fan_jobs():
 
 
 FAN_COLORS = 56  # palette entries reserved for the fan band (small, saturated details: LEDs, blades)
+# Cat colours: measured on a pose subset (2026-12-07), 128 joint colours deflate ~2 % smaller than
+# the old 200-colour day-only median cut AND halve its error (p99.9 50 -> 16 by day, 113 -> 14 at
+# night). More colours = more index noise in the fur = bigger files. The rest of the 256 is unused.
+CAT_COLORS = 128
 
 
-def _median_cut(images, n):
-    mosaic = np.concatenate(images, axis=0)
-    q = Image.fromarray(mosaic).quantize(n, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    pal = np.array(q.getpalette()[:3 * n], dtype=np.uint16).reshape(-1, 3)
-    return np.vstack([pal, np.zeros((n - len(pal), 3), np.uint16)]) if len(pal) < n else pal
+# --- joint day/night palette ---------------------------------------------------------------
+# Every pixel is a pair (day RGB, night RGB). The palette is quantized in that 6-D space, so one
+# index never stands for two pixels that look alike by day but differ at night (a cat edge and the
+# wall, a shadow and the floor): the firmware gets the night picture by swapping palettes.
+
+def pair_keys(day, night):
+    """(..., 3) uint8 x2 -> (...) uint64 keys of the 6-D colour."""
+    d, n = day.astype(np.uint64), night.astype(np.uint64)
+    return ((d[..., 0] << 40) | (d[..., 1] << 32) | (d[..., 2] << 24) |
+            (n[..., 0] << 16) | (n[..., 1] << 8) | n[..., 2])
 
 
-def make_palette(cat_images, fan_images):
-    """256 colours: median cut of the cat images and, separately, of the fan bands,
-    so the few fan pixels are not drowned out by hundreds of cat frames."""
-    keys = np.array(fans.KEY_COLORS, np.uint16)
-    pal = np.vstack([_median_cut(cat_images, 256 - FAN_COLORS),
-                     _median_cut(fan_images, FAN_COLORS - len(keys)), keys])
-    assert len(pal) == 256
-    pimg = Image.new("P", (1, 1))
-    pimg.putpalette(pal.astype(np.uint8).flatten().tolist())
-    pal565 = ((pal[:, 0] >> 3) << 11) | ((pal[:, 1] >> 2) << 5) | (pal[:, 2] >> 3)
-    return pimg, pal565.astype(np.uint16)
+def key_vecs(keys):
+    return np.stack([(keys >> np.uint64(s)) & np.uint64(255) for s in (40, 32, 24, 16, 8, 0)], -1).astype(np.float32)
 
 
-def quantize(rgb, pimg):
-    return np.asarray(Image.fromarray(rgb).quantize(palette=pimg, dither=Image.Dither.NONE)).astype(np.uint8)
+def unique_pairs(pairs):
+    """[(day img, night img)] -> (6-D colours float32 (m, 6), pixel counts (m,))."""
+    keys = np.concatenate([pair_keys(d, n).ravel() for d, n in pairs])
+    u, c = np.unique(keys, return_counts=True)
+    return key_vecs(u), c.astype(np.float64)
+
+
+def nearest(x, centres, chunk=1 << 15):
+    """Index of the nearest centre (squared euclidean) for each row of x."""
+    centres = centres.astype(np.float32)
+    cc = (centres ** 2).sum(1)
+    out = np.empty(len(x), np.int64)
+    for i in range(0, len(x), chunk):
+        xs = x[i:i + chunk]
+        out[i:i + chunk] = np.argmin(cc[None, :] - 2 * xs @ centres.T, axis=1)
+    return out
+
+
+def median_cut6(x, w, n):
+    """Weighted median cut of the 6-D colours x into n boxes -> (n, 6) weighted means.
+    The box to split is the one with the largest sqrt(weight) * range, so small saturated
+    details (eyes, LEDs) get colours too, not only the large flat areas."""
+    boxes = [np.arange(len(x))]
+    info = []
+
+    def stat(b):
+        if len(b) < 2:
+            return (-1.0, 0)
+        rng = x[b].max(0) - x[b].min(0)
+        d = int(np.argmax(rng))
+        return (float(np.sqrt(w[b].sum()) * rng[d]), d)
+
+    info = [stat(boxes[0])]
+    while len(boxes) < n:
+        bi = int(np.argmax([i[0] for i in info]))
+        score, bd = info[bi]
+        if score <= 0:
+            break
+        b = boxes.pop(bi)
+        info.pop(bi)
+        o = b[np.argsort(x[b, bd], kind="stable")]
+        cw = np.cumsum(w[o])
+        k = int(np.clip(np.searchsorted(cw, cw[-1] / 2), 1, len(o) - 1))
+        for part in (o[:k], o[k:]):
+            boxes.append(part)
+            info.append(stat(part))
+    cen = np.array([(x[b] * w[b, None]).sum(0) / w[b].sum() for b in boxes], np.float32)
+    if len(cen) < n:
+        cen = np.vstack([cen, np.repeat(cen[:1], n - len(cen), 0)])
+    return cen
+
+
+def lloyd(x, w, cen, iters=4, fixed=(), frozen=()):
+    """A few weighted k-means steps; rows in `fixed` keep their day colour (exact keys),
+    rows in `frozen` keep both colours (the wall gradient)."""
+    fixed, frozen = list(fixed), list(frozen)
+    for _ in range(iters):
+        a = nearest(x, cen)
+        tot = np.bincount(a, w, len(cen))
+        new = np.stack([np.bincount(a, w * x[:, j], len(cen)) for j in range(6)], -1) / np.maximum(tot, 1e-9)[:, None]
+        if fixed:
+            new[fixed, :3] = cen[fixed, :3]
+        if frozen:
+            new[frozen] = cen[frozen]
+        cen = np.where((tot > 0)[:, None], new, cen).astype(np.float32)
+    return cen
+
+
+def wall_colours(day, night):
+    """The plain wall's gradient (one colour per row, day and night): one entry per distinct
+    RGB565 step, so the wall shows every step the display can and never bands coarser."""
+    d, n = day[:, 0].astype(np.uint16), night[:, 0].astype(np.uint16)
+    code = to565(d).astype(np.uint32) << 16 | to565(n)
+    out = []
+    for c in dict.fromkeys(code.tolist()):  # top to bottom
+        m = code == c
+        out.append(np.concatenate([d[m].mean(0), n[m].mean(0)]))
+    return np.array(out, np.float32)
+
+
+def make_palette(cat_pairs, fan_pairs, wall):
+    """256 (day, night) colours: joint median cut of the cat images and, separately, of the fan
+    bands (so the few fan pixels are not drowned out by hundreds of cat frames), the wall
+    gradient (frozen), plus the exact fan key colours (day exact; their night colour is learnt)."""
+    keys = np.array(fans.KEY_COLORS, np.float32)
+    nk = len(keys)
+    cx, cw = unique_pairs(cat_pairs)
+    fx, fw = unique_pairs(fan_pairs)
+    cat = median_cut6(cx, np.sqrt(cw), CAT_COLORS)
+    fan = median_cut6(fx, np.sqrt(fw), FAN_COLORS - nk)
+    key6 = np.hstack([keys, keys * np.array(catmodel.NIGHT_TINT, np.float32)])
+    nspare = 256 - CAT_COLORS - FAN_COLORS - len(wall)
+    assert nspare >= 0, f"{len(wall)} wall colours do not fit"
+    spare = np.repeat(cat[:1], nspare, 0)  # duplicates of entry 0: never chosen
+    cen = np.vstack([cat, fan, wall, spare, key6])
+    w0 = CAT_COLORS + FAN_COLORS - nk
+    x, w = np.vstack([cx, fx]), np.concatenate([cw, fw])
+    cen = lloyd(x, w, cen, fixed=range(256 - nk, 256), frozen=range(w0, w0 + len(wall)))
+    assert len(cen) == 256
+    return np.clip(np.round(cen), 0, 255).astype(np.uint16)
+
+
+def to565(pal):
+    return (((pal[:, 0] >> 3) << 11) | ((pal[:, 1] >> 2) << 5) | (pal[:, 2] >> 3)).astype(np.uint16)
+
+
+def quantize(day, night, pal6):
+    """Index image of a (day, night) picture pair: nearest palette entry in 6-D."""
+    k = pair_keys(day, night)
+    u, inv = np.unique(k.ravel(), return_inverse=True)
+    return nearest(key_vecs(u), pal6)[inv].reshape(k.shape).astype(np.uint8)
+
+
+def pal_error(pal6, items):
+    """items: [(idx, day, night)] -> (day errs, night errs) per pixel, max over channels."""
+    de = np.concatenate([np.abs(pal6[i, :3].astype(np.int16) - d).max(-1).ravel() for i, d, n in items])
+    ne = np.concatenate([np.abs(pal6[i, 3:].astype(np.int16) - n).max(-1).ravel() for i, d, n in items])
+    return de, ne
 
 
 def deflate(raw):
@@ -381,6 +501,12 @@ def encode_fan(m, band):
     head = diff_rect([h for *_, h in heads], base)
     assert ind and head, m.name
     assert disjoint(ind, head), f"fan {m.name}: indicator {ind} overlaps head {head}"
+    # the sky window covers plain wall only, in every state (the firmware draws it over frame 0)
+    x, y, w, h = m.window
+    assert 0 <= x and x + w <= W and 0 <= y and y + h <= BH, f"fan {m.name}: window {m.window} off the band"
+    wall_band = np.broadcast_to(SCENE["wall"][:BH, None], (BH, W))
+    for k, im in band.items():
+        assert np.array_equal(im[y:y + h, x:x + w], wall_band[y:y + h, x:x + w]), f"fan {m.name}: window over the fan {k}"
     frames = [(base, BAND_RECT, 1000)] + [(band[(sp, 0, 0.0, 0.0)], ind, 1000) for sp in range(4)]
     frames += [(h, head, tab[sp]["ms"]) for sp, ai, ph, h in heads]
     nph = [tab[sp]["n"] for sp in range(4)]
@@ -422,8 +548,13 @@ def main():
     print(f"{len(CLIPS)} clips, {nframes} frames, {len(poses)} unique poses")
     fjobs = fan_jobs()
     with Pool(args.jobs) as pool:
-        rgb = dict(pool.map(_render_job, poses.items(), chunksize=2))
-        frgb = dict(pool.map(_fan_job, fjobs, chunksize=2))
+        both = dict(pool.map(_render_job, poses.items(), chunksize=2))
+        fboth = dict(pool.map(_fan_job, fjobs, chunksize=2))
+    rgb = {k: v[0] for k, v in both.items()}
+    nrgb = {k: v[1] for k, v in both.items()}
+    frgb = {k: v[0] for k, v in fboth.items()}
+    fnrgb = {k: v[1] for k, v in fboth.items()}
+    del both, fboth
     print(f"{len(fjobs)} fan band images")
 
     # the cat lives below the fan band: every cat image must equal the plain background there
@@ -431,12 +562,18 @@ def main():
     for k, im in rgb.items():
         assert np.array_equal(im[:BH], bg_band), "cat pose draws into the fan band"
     room_rgb = {b: np.asarray(catmodel.render_scene(b)) for b in (False, True)}
+    room_nrgb = {b: np.asarray(catmodel.render_scene(b, night=True)) for b in (False, True)}
 
     keys = sorted(rgb)  # deterministic palette input
     fkeys = sorted(frgb)
-    pimg, pal565 = make_palette([rgb[k][BH:] for k in keys], [frgb[k] for k in fkeys])
-    idx = {k: quantize(v, pimg) for k, v in rgb.items()}
-    plain, room = quantize(room_rgb[False], pimg), quantize(room_rgb[True], pimg)
+    pal6 = make_palette([(rgb[k][BH:], nrgb[k][BH:]) for k in keys] +
+                        [(room_rgb[b][BH:], room_nrgb[b][BH:]) for b in (False, True)],
+                        [(frgb[k], fnrgb[k]) for k in fkeys],
+                        wall_colours(room_rgb[False], room_nrgb[False]))
+    pal565, paln565 = to565(pal6[:, :3]), to565(pal6[:, 3:])
+    idx = {k: quantize(rgb[k], nrgb[k], pal6) for k in keys}
+    plain = quantize(room_rgb[False], room_nrgb[False], pal6)
+    room = quantize(room_rgb[True], room_nrgb[True], pal6)
     wall = plain[:, 0].copy()
     assert (plain == wall[:, None]).all(), "plain wall must be one palette colour per row"
     bx, by, bw, bh = diff_rect([room], np.broadcast_to(wall[:, None], (H, W)))  # the tuft, as drawn
@@ -446,10 +583,15 @@ def main():
     for k in idx:
         if k[0] == NOBUSH:
             assert (idx[k][:BH] == wall[:BH, None]).all()
-    fidx = {k: quantize(v, pimg) for k, v in frgb.items()}
+    fidx = {k: quantize(frgb[k], fnrgb[k], pal6) for k in fkeys}
     rest_idx = {n: idx[key_of(p)] for n, p in REST.items()}
 
-    files = {"pal": pal565.astype("<u2").tobytes(),
+    de, ne = pal_error(pal6, [(idx[k][BH:], rgb[k][BH:], nrgb[k][BH:]) for k in keys] +
+                       [(fidx[k], frgb[k], fnrgb[k]) for k in fkeys])
+    print(f"palette error (max channel) day: mean {de.mean():.2f} p99.9 {np.percentile(de, 99.9):.0f} max {de.max()}"
+          f" | night: mean {ne.mean():.2f} p99.9 {np.percentile(ne, 99.9):.0f} max {ne.max()}")
+
+    files = {"pal": pal565.astype("<u2").tobytes(), "paln": paln565.astype("<u2").tobytes(),
              "scene": wall.tobytes() + room[by:by + bh, bx:bx + bw].tobytes()}
     expected = {"rest": {}, "clips": {}}
     blank = np.zeros((H, W), np.uint8)
@@ -577,6 +719,8 @@ def main():
                 "  char fan;\n  uint32_t durationMs;\n  MeBlob blob;\n  bool sprite;  // needs the scene (MeScene)\n};\n\n")
         o, n_ = blob["pal"]
         f.write(f"inline const MeBlob ME_PAL_BLOB = {{{o}, {n_}}};\n")
+        o, n_ = blob["paln"]
+        f.write(f"inline const MeBlob ME_PALN_BLOB = {{{o}, {n_}}};  // night colours of the same indices\n")
         o, n_ = blob["sprites"]
         f.write(f"inline const MeBlob ME_SPRITES_BLOB = {{{o}, {n_}}};  // whole-cat poses of moving clips\n")
         o, n_ = blob["scene"]
@@ -602,6 +746,9 @@ def main():
         f.write("// fan models, one per day (day-of-year % ME_FAN_COUNT)\n")
         f.write("inline const char* const ME_FAN_NAMES[ME_FAN_COUNT] = { " +
                 ", ".join(f'"{m.name}"' for m, _, _ in fan_info) + " };\n")
+        f.write("// sky window of each fan model's band: x, y, w, h (plain wall, drawn by MeSky)\n")
+        f.write("inline const uint16_t ME_FAN_WINDOW[ME_FAN_COUNT][4] = { " +
+                ", ".join("{%d, %d, %d, %d}" % m.window for m, _, _ in fan_info) + " };\n")
         f.write("inline const MeBlob ME_FAN_BLOB[ME_FAN_COUNT] = { " +
                 ", ".join("{%d, %d}" % blob[f"fan_{m.name}"] for m, _, _ in fan_info) + " };\n")
 
@@ -616,15 +763,22 @@ def main():
     if args.preview:
         pv = Path(args.preview)
         pv.mkdir(parents=True, exist_ok=True)
-        pal_rgb = np.stack([((pal565 >> 11) & 31) << 3, ((pal565 >> 5) & 63) << 2, (pal565 & 31) << 3], -1).astype(np.uint8)
+        def rgb_of(p5):
+            return np.stack([((p5 >> 11) & 31) << 3, ((p5 >> 5) & 63) << 2, (p5 & 31) << 3], -1).astype(np.uint8)
         for c in CLIPS:
             start = rest_idx[c["start"]]
             o, n_ = blob[c["name"]]
             dec = decode_clip(PAK.read_bytes()[o:o + n_], start)
-            ims = [Image.fromarray(pal_rgb[start])] + [Image.fromarray(pal_rgb[a]) for a, _ in dec]
-            durs = [400] + [ms for _, ms in dec]
-            durs[-1] += 600
-            ims[0].save(pv / f"{c['name']}.gif", save_all=True, append_images=ims[1:], duration=durs, loop=0)
+            for sfx, p5 in (("", pal565), ("_night", paln565)):
+                pal_rgb = rgb_of(p5)
+                ims = [Image.fromarray(pal_rgb[start])] + [Image.fromarray(pal_rgb[a]) for a, _ in dec]
+                durs = [400] + [ms for _, ms in dec]
+                durs[-1] += 600
+                ims[0].save(pv / f"{c['name']}{sfx}.gif", save_all=True, append_images=ims[1:], duration=durs, loop=0)
+        for sfx, p5 in (("", pal565), ("_night", paln565)):  # each fan's full band
+            rows = [fidx[(mi, 2, 1 if len(m.yaws) > 1 else 0, 0.0, 0.0)] if (mi, 2, 1, 0.0, 0.0) in fidx
+                    else fidx[(mi, 0, 0, 0.0, 0.0)] for mi, m in enumerate(fans.MODELS)]
+            Image.fromarray(rgb_of(p5)[np.concatenate(rows, 0)]).save(pv / f"fans{sfx}.png")
         print(f"previews in {pv}")
 
 

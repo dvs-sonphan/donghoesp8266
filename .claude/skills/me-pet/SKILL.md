@@ -55,7 +55,18 @@ touch the band (builder asserts it).
 ## Formats (invariants the builder asserts)
 - `me.pak`: `"MEPK"` + 16-char version + u32 payload length (24 B header), then blobs at offsets
   listed in `MeAssets.h`. Firmware refuses a pak whose version ≠ `ME_ASSET_VERSION` → clock-only.
-- Palette: 256 colours = 200 cat (median cut) + fan median cut + 18 exact `fans.KEY_COLORS`.
+- Palette: every picture is rendered by day AND by night (`catmodel.render(night=True)`, fans matted
+  out of the wall by `fans.render_pair`); the palette is a joint (day, night) 6-D median cut + Lloyd:
+  128 cat + 38 fan + 21 frozen wall-gradient steps + 18 exact `fans.KEY_COLORS` (rest unused). Blobs
+  `pal` (day) and `paln` (night): the firmware blends them (`MePet::applyLight`, 8 steps at dawn/dusk,
+  full redraw between clips). Night look = `WALL_NIGHT`, `NIGHT_TINT`, `GRASS_TINT` in catmodel.py.
+  Shapes must be identical by day and night, or the palette pairing breaks. More cat colours = bigger
+  files (index noise in the fur): 128 measured best (2026-12-07).
+- Sky window: `fans.<Model>.window` rect (builder asserts plain wall in every fan state) →
+  `ME_FAN_WINDOW`; drawn by the firmware with `MeSky` (pure C++, host-tested, contact sheet
+  `tools/pet/.out/sky.png`): sun on an arc by the hour, drifting cloud, dusk colours, real moon phase,
+  twinkling stars. ESP8266 has no FPU: float work only inside feature boxes (night 34 ms / 2 s,
+  day 89 ms / 30 s). Serial `me sky HH:MM|auto` previews any hour.
 - MEC2 clip: 16 B header; frame = `u16 ms | u16 nrects | u32 zbytes` + rects + raw deflate (wbits 12).
   Loop record: `nrects=0xFFFF`, `ms`=repeat count, u32 = offset of an earlier frame. A loop body must
   end at its start pose; no nesting; no `hold` right after a loop.
@@ -76,12 +87,12 @@ touch the band (builder asserts it).
   (`L R D C`) is required exactly for BREEZE/FAN clips.
 
 ## Budgets (measured 2026-11-29 — re-measure after changes)
-- LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB` = 2952 KB; estimate now 2944 KB → **8 KB
-  headroom**. New poses cost ~10 KB each in the sprite bank; sprite clip frames only 12 B. Prefer reusing
+- LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB` = 2952 KB; estimate now 2864 KB → **88 KB
+  headroom** (2026-12-07, joint palette). New poses cost ~10 KB each in the sprite bank; sprite clip frames only 12 B. Prefer reusing
   poses (mirror, dx/dy) and `loop()`; drop something before adding art.
 - Free heap while running ~29 KB (min seen 23 KB under web load). Never add TLS or big buffers
   without `sys` measurements. Cont stack: 1.4 KB free at worst.
-- Frame cost: small dirty-rect 5–7 ms; whole-cat pose change ~92 ms (SPI bound). Full Mè redraw ~220 ms.
+- Frame cost: small dirty-rect 5–7 ms; whole-cat pose change ~92 ms (SPI bound). Full Mè redraw ~270 ms (incl. sky window).
   Sprite frames (measured 2026-11-29): side walk ~111 ms, hops ~64–95 ms, first frame of a run ~150 ms
   (erases the whole cat area). Moving clips run 10–60 % longer than their plan.
 - No blocking calls mid-clip: NTP / weather already wait for `!me.busy()`. Any new network or

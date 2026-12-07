@@ -1227,6 +1227,7 @@ void setup() {
 
   if (me.ok()) {
     screenMode = SCREEN_ME;
+    updateMeTimeAndBacklight();  // day / night known before the first picture (no double redraw)
     me.show(millis());
   }
 }
@@ -1236,11 +1237,13 @@ void updateMeTimeAndBacklight() {
   bool valid = timeClient.isTimeSet() && timeClient.getEpochTime() > 1700000000UL;
   int h = timeClient.getHours(), m = timeClient.getMinutes();
   uint16_t yday = 0;
+  uint32_t eday = 0;
   if (valid) {
-    time_t raw = timeClient.getEpochTime();
+    time_t raw = timeClient.getEpochTime();  // local time (NTPClient adds the offset)
     yday = localtime(&raw)->tm_yday;
+    eday = (uint32_t)(raw / 86400);
   }
-  me.setTime(valid, h * 60 + m, yday);
+  me.setTime(valid, h * 60 + m, yday, eday);
   int pct = 100;  // đồng hồ / báo thức: luôn sáng
   if (screenMode == SCREEN_ME && !isAlarmRinging) pct = screenOff ? 0 : me.backlightPct(valid, h);
   if (screenWakeActive() && pct < 20) pct = 20;  // vừa bấm nút trong lúc tối: sáng 30 s

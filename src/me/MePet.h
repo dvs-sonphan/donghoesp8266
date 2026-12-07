@@ -10,6 +10,7 @@
 #include "MeBrain.h"
 #include "MeDecoder.h"
 #include "MeEnv.h"
+#include "MeSky.h"
 #include "MeSound.h"
 
 class MePet {
@@ -20,8 +21,9 @@ class MePet {
 
   // Room climate reading (every few seconds, NaN when the sensor failed).
   void climate(float tC, float rh, uint32_t now);
-  // Local time for the routine; timeValid=false when NTP never synced.
-  void setTime(bool timeValid, uint16_t minuteOfDay, uint16_t dayOfYear);
+  // Local time for the routine; timeValid=false when NTP never synced. localEpochDay: days since
+  // 1970-01-01 in local time (moon phase). Also sets day / dusk / night for the room and window.
+  void setTime(bool timeValid, uint16_t minuteOfDay, uint16_t dayOfYear, uint32_t localEpochDay = 0);
   void setBatteryLow(bool low) { world_.batteryLow = low; }
 
   void show(uint32_t now);    // the Mè screen becomes visible: full redraw
@@ -34,7 +36,7 @@ class MePet {
   float heatIndex() const { return fanCtl_.valid() ? fanCtl_.heatIndex() : NAN; }
 
   // Serial debug: "me play <clip>", "me fan <0-3|auto>", "me model <0-3|auto>", "me stat",
-  // "me act <name>", "me snd <name>"
+  // "me act <name>", "me snd <name>", "me sky <HH:MM|auto>" (show the room at another hour)
   void command(const String& cmd, uint32_t now);
 
   // ---- owner control (web page /me) ----
@@ -94,6 +96,11 @@ class MePet {
   };
 
   bool loadFan(int model);
+  void applyLight(uint8_t light);  // pal_ = blend of the day and night palettes (255 = day)
+  void updateLight();               // light_ from the (forced) time of day
+  int skyMinute() const;
+  void drawBand(uint32_t now);      // fan band: frame 0, indicator, head, sky window
+  void drawSky(uint32_t now);
   void drawFan(int frame);
   int headFrame() const;
   void fanTick(uint32_t now);
@@ -118,6 +125,12 @@ class MePet {
   MeFanCtl fanCtl_;
   MeWorld world_;
   uint16_t pal_[256];
+  // day / night: light_ wanted (255 day .. 0 night, steps of 32), palLight_ shown in pal_
+  uint8_t light_ = 255, palLight_ = 0;
+  uint32_t epochDay_ = 0, skyNext_ = 0;
+  int16_t forcedMinute_ = -1;
+  uint8_t twinkle_ = 0;
+  uint32_t skyUs_ = 0, skyMaxUs_ = 0;
   bool ok_ = false, visible_ = false;
 
   // clip playback

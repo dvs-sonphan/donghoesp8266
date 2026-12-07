@@ -55,9 +55,9 @@ bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
     src_.f.close();
     return false;
   }
-  uint8_t pb[512];
-  if (ME_PAL_BLOB.len != 512 || !dec_.readAt(ME_PAL_BLOB.off, pb, 512)) return false;
-  for (int i = 0; i < 256; i++) pal_[i] = pb[2 * i] | (pb[2 * i + 1] << 8);
+  if (ME_PAL_BLOB.len != 512 || ME_PALN_BLOB.len != 512) return false;
+  applyLight(255);
+  if (palLight_ != 255) return false;
   dec_.setSpriteBank(ME_SPRITES_BLOB.off, ME_SPRITES_BLOB.len);
   dec_.setScene(&scene_);
   sink_.tft = tft_;
@@ -81,15 +81,82 @@ void MePet::climate(float tC, float rh, uint32_t now) {
   if (forcedSpeed_ < 0) setFanSpeed(s, now);
 }
 
-void MePet::setTime(bool valid, uint16_t minuteOfDay, uint16_t dayOfYear) {
+void MePet::setTime(bool valid, uint16_t minuteOfDay, uint16_t dayOfYear, uint32_t localEpochDay) {
   world_.timeValid = valid;
   world_.minuteOfDay = minuteOfDay;
   world_.dayOfYear = dayOfYear;
+  epochDay_ = localEpochDay;
+  updateLight();
   int model = forcedModel_ >= 0 ? forcedModel_ : (valid ? dayOfYear % ME_FAN_COUNT : 0);
   if (ok_ && model != fanModel_) {  // a new day, a new fan
     fanOk_ = loadFan(model);
-    if (visible_ && fanOk_) drawFan(0), drawFan(1 + fanSpeed_), drawFan(headFrame());
+    if (visible_ && fanOk_) drawBand(millis());
   }
+}
+
+// ---------------------------------------------------------------- day / night
+int MePet::skyMinute() const {
+  if (forcedMinute_ >= 0) return forcedMinute_;
+  return world_.timeValid ? world_.minuteOfDay : -1;
+}
+
+void MePet::updateLight() {
+  int v = (meDaylight(skyMinute()) + 16) / 32 * 32;  // 8 steps: a full redraw every ~6 min at dusk
+  light_ = v > 255 ? 255 : (uint8_t)v;
+}
+
+void MePet::applyLight(uint8_t L) {
+  // only between clips: reads the pak (the decoder's file position is re-seeked anyway)
+  uint8_t d[64], n[64];
+  for (int i0 = 0; i0 < 256; i0 += 32) {
+    if (!dec_.readAt(ME_PAL_BLOB.off + 2 * i0, d, 64) || !dec_.readAt(ME_PALN_BLOB.off + 2 * i0, n, 64)) return;
+    for (int i = 0; i < 32; i++) {
+      uint16_t a = d[2 * i] | (d[2 * i + 1] << 8), b = n[2 * i] | (n[2 * i + 1] << 8);
+      auto mixc = [&](int sh, int mask) {
+        int x = (a >> sh) & mask, y = (b >> sh) & mask;
+        return (uint16_t)(((x * L + y * (255 - L) + 127) / 255) << sh);
+      };
+      pal_[i0 + i] = mixc(11, 31) | mixc(5, 63) | mixc(0, 31);
+    }
+  }
+  palLight_ = L;
+}
+
+void MePet::drawSky(uint32_t now) {
+  skyNext_ = now + (palLight_ < 128 ? 2000 : 30000);  // night: twinkle; day: the cloud drifts
+  if (!visible_ || !fanOk_ || fanModel_ < 0) return;
+  const uint16_t* r = ME_FAN_WINDOW[fanModel_];
+  MeSkyState s;
+  s.light = palLight_;
+  s.minute = (int16_t)skyMinute();
+  s.moonPhase = meMoonPhase(epochDay_, s.minute < 0 ? 0 : s.minute);
+  s.twinkle = twinkle_++;
+  uint32_t t0 = micros();
+  MeSkyPrep prep;
+  meSkyPrepare(s, r[2], r[3], prep);
+  bool swap = tft_->getSwapBytes();
+  tft_->setSwapBytes(true);  // native RGB565, like the decoder's rows
+  tft_->startWrite();
+  tft_->setAddrWindow(r[0], r[1], r[2], r[3]);
+  for (int y = 0; y < r[3]; y++) {
+    meSkyRow(prep, y, sink_.line);
+    tft_->pushPixels(sink_.line, r[2]);
+  }
+  tft_->endWrite();
+  tft_->setSwapBytes(swap);
+  skyUs_ = micros() - t0;
+  if (skyUs_ > skyMaxUs_) skyMaxUs_ = skyUs_;
+}
+
+void MePet::drawBand(uint32_t now) {
+  if (fanOk_) {
+    drawFan(0);
+    drawFan(1 + fanSpeed_);
+    drawFan(headFrame());
+  } else {
+    tft_->fillRect(0, 0, 240, ME_FAN_BAND_H, palLight_ >= 128 ? 0xEF5B : 0x18C8);
+  }
+  drawSky(now);
 }
 
 // ---------------------------------------------------------------- fan
@@ -200,17 +267,12 @@ void MePet::show(uint32_t now) {
   if (!ok_) return;
   visible_ = true;
   uint32_t t0 = micros();
-  if (fanOk_) {
-    drawFan(0);
-    drawFan(1 + fanSpeed_);
-    drawFan(headFrame());
-  } else {
-    tft_->fillRect(0, 0, 240, ME_FAN_BAND_H, 0xEF5B);
-  }
+  if (clip_ < 0 && light_ != palLight_) applyLight(light_);
+  drawBand(now);
   drawRest();
-  Serial.printf("[me] show: pose %s, fan %s speed %u, full redraw %lu us\n",
+  Serial.printf("[me] show: pose %s, fan %s speed %u, light %u, full redraw %lu us\n",
                 ME_POSE_NAMES[brain_.pose()], ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_],
-                fanSpeed_, (unsigned long)(micros() - t0));
+                fanSpeed_, palLight_, (unsigned long)(micros() - t0));
   idleUntil_ = now + 1500;
   fanNext_ = now;
   oscNext_ = now + OSC_STEP_MS;
@@ -312,6 +374,15 @@ void MePet::update(uint32_t now) {
   }
 
   fanTick(now);
+  if (clip_ < 0 && !redrawRest_ && light_ != palLight_) {  // dusk / dawn step: repaint in the new light
+    uint32_t t0 = micros();
+    applyLight(light_);
+    drawBand(now);
+    drawRest();
+    Serial.printf("[me] light %u, redraw %lu us\n", palLight_, (unsigned long)(micros() - t0));
+  } else if ((int32_t)(now - skyNext_) >= 0) {
+    drawSky(now);
+  }
   if (redrawRest_) {  // a clip was interrupted: clean picture of the pose it ended in
     redrawRest_ = false;
     drawRest();
@@ -390,13 +461,23 @@ void MePet::command(const String& cmd, uint32_t now) {
     setFanModel(a == "auto" ? -1 : a.toInt());
   } else if (cmd == "me stat") {
     Serial.printf("[me] pose %s phase %d time %s %02u:%02u day %u | fan %s speed %u angle %u onMe %d side %c | "
-                  "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us\n",
+                  "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us | light %u sky %lu max %lu us\n",
                   ME_POSE_NAMES[brain_.pose()], (int)brain_.phase(world_), world_.timeValid ? "ok" : "unknown",
                   world_.minuteOfDay / 60, world_.minuteOfDay % 60, world_.dayOfYear, ME_FAN_NAMES[fanModel_],
                   fanSpeed_, angle_, world_.fanOnMe, world_.fanSide ? world_.fanSide : '-',
                   fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f, ESP.getFreeHeap(), (unsigned long)fanDraws_,
-                  (unsigned long)(fanDraws_ ? fanSumUs_ / fanDraws_ : 0), (unsigned long)fanMaxUs_);
+                  (unsigned long)(fanDraws_ ? fanSumUs_ / fanDraws_ : 0), (unsigned long)fanMaxUs_, palLight_,
+                  (unsigned long)skyUs_, (unsigned long)skyMaxUs_);
     fanDraws_ = fanSumUs_ = fanMaxUs_ = 0;
+    skyMaxUs_ = 0;
+  } else if (cmd.startsWith("me sky ")) {
+    String a = cmd.substring(7);
+    a.trim();
+    int c = a.indexOf(':');
+    forcedMinute_ = (a == "auto" || c < 0) ? -1 : (int16_t)((a.substring(0, c).toInt() % 24) * 60 + a.substring(c + 1).toInt() % 60);
+    updateLight();
+    skyNext_ = now;
+    Serial.printf("[me] sky %s, light %u\n", forcedMinute_ < 0 ? "auto" : a.c_str(), light_);
   } else if (cmd.startsWith("me act ")) {
     String a = cmd.substring(7);
     a.trim();
@@ -407,7 +488,7 @@ void MePet::command(const String& cmd, uint32_t now) {
     if (!playSound(a.c_str(), now)) Serial.println(F("[me] sounds: meow mew trill purr yawn nom sneeze surprise aaa"));
   } else {
     Serial.println(F("[me] commands: me play <clip> | me act <a> | me snd <s> | me fan <0-3|auto> | "
-                     "me model <0-3|auto> | me stat"));
+                     "me model <0-3|auto> | me sky <HH:MM|auto> | me stat"));
   }
 }
 

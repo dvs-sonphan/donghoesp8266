@@ -200,16 +200,33 @@ def bush_layer():
     return img
 
 
-@lru_cache(maxsize=2)
-def background(bush=True):
+# Night: the room with the light off, lit by the moon through the window. The firmware
+# shows it by swapping palettes (the builder pairs every day pixel with its night pixel), so
+# the night picture must be the day picture with only colours changed: same shapes.
+WALL_DAY = ((245, 236, 220), (222, 205, 180))    # top, bottom of the wall gradient
+WALL_NIGHT = ((22, 28, 54), (36, 38, 60))
+NIGHT_TINT = (0.84, 0.88, 1.02)  # moonlight on Mè, her bowl, the butterfly
+GRASS_TINT = (0.42, 0.50, 0.70)  # the grass tuft fades into the dark
+SHADOW_DAY = (60, 40, 20)
+SHADOW_NIGHT = (4, 6, 18)
+
+
+def tint(img, k):
+    """Multiply the RGB of an RGBA layer by k = (r, g, b), alpha unchanged."""
+    a = np.asarray(img).astype(np.float32)
+    a[..., :3] *= np.array(k, np.float32)
+    return Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), "RGBA")
+
+
+@lru_cache(maxsize=4)
+def background(bush=True, night=False):
     y = np.linspace(0, 1, _s(H))[:, None]
-    top = np.array([245, 236, 220])
-    bot = np.array([222, 205, 180])
+    top, bot = (np.array(c) for c in (WALL_NIGHT if night else WALL_DAY))
     img = top + (bot - top) * y[..., None]
     img = np.broadcast_to(img, (_s(H), _s(W), 3)).astype(np.uint8)
     img = Image.fromarray(img, "RGB").convert("RGBA")
     if bush:
-        img.alpha_composite(bush_layer())
+        img.alpha_composite(tint(bush_layer(), GRASS_TINT) if night else bush_layer())
     return img
 
 
@@ -621,23 +638,25 @@ def render_cat_rgba(p):
     cat = body_layer(p)
     return _place(cat)
 
-def render_scene(bush=True):
+def render_scene(bush=True, night=False):
     """The empty room (no cat, no shadow), through the same resampling as render()."""
-    return background(bush).copy().convert("RGB").resize((W, H), Image.LANCZOS)
+    return background(bush, night).copy().convert("RGB").resize((W, H), Image.LANCZOS)
 
 
-def render(p, bush=True):
-    """Return a 240x320 RGB PIL image for pose dict p (bush=False: plain wall, for sprites)."""
+def render(p, bush=True, night=False):
+    """Return a 240x320 RGB PIL image for pose dict p (bush=False: plain wall, for sprites).
+    night=True: the same picture at night (same shapes, only colours differ)."""
     if p["side"] < 0:  # facing left = mirror image (the plain wall is the same in every column)
         assert not bush, "left-facing side poses are sprites only"
-        return render(dict(p, side=1), bush).transpose(Image.FLIP_LEFT_RIGHT)
-    bg = background(bush).copy()
+        return render(dict(p, side=1), bush, night).transpose(Image.FLIP_LEFT_RIGHT)
+    bg = background(bush, night).copy()
+    lit = (lambda im: tint(im, NIGHT_TINT)) if night else (lambda im: im)
     # ground shadow follows body width, fades when jumping
     sh = Image.new("RGBA", bg.size, (0, 0, 0, 0))
     sw = max(p["brx"] + 28, 100)
     shx = (p["plx"] + p["hplx"]) / 2 if p["side"] else p["bx"] + 8
     ell(ImageDraw.Draw(sh), shx, 306, sw, 12,
-        (60, 40, 20, int((90 - min(40, abs(p["jump"]) * 4)) * p["shadow"])))
+        (SHADOW_NIGHT if night else SHADOW_DAY) + (int((90 - min(40, abs(p["jump"]) * 4)) * p["shadow"]),))
     sh = sh.filter(ImageFilter.GaussianBlur(_s(4)))
     bg.alpha_composite(_place(sh))
 
@@ -660,9 +679,9 @@ def render(p, bush=True):
         cat = cat.transform(cat.size, Image.AFFINE, (1, 0, 0, 0, 1, _s(p["jump"])), resample=Image.BICUBIC)
     if p["bowl"] > 0.005:
         cat.alpha_composite(bowl_layer(p["bowl"]))
-    bg.alpha_composite(_place(cat))
+    bg.alpha_composite(lit(_place(cat)))
     if p["bf"] > 0.01:
-        bg.alpha_composite(butterfly_layer(p))
+        bg.alpha_composite(lit(butterfly_layer(p)))
     out = bg.convert("RGB").resize((W, H), Image.LANCZOS)
     if p["light"] < 0.999:
         arr = np.asarray(out).astype(np.float32) * p["light"]
