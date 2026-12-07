@@ -111,6 +111,24 @@ impl Session {
         self.hidden = false;
     }
 
+    /// The parent picked a lesson: cut a celebration or rest short and write that lesson
+    /// (a celebration still empties the fish bar). Starts the session if it was idle.
+    pub fn resume(&mut self, now: u32) {
+        match self.phase {
+            Phase::Idle => self.start(now),
+            Phase::Celebrating => {
+                self.fish = 0;
+                self.phase = Phase::Writing;
+            }
+            Phase::Break => {
+                self.work_ms = 0;
+                self.phase = Phase::Writing;
+            }
+            Phase::Writing => {}
+        }
+        self.last = now;
+    }
+
     pub fn stop(&mut self) {
         self.phase = Phase::Idle;
     }
@@ -258,6 +276,24 @@ mod tests {
         assert!(hid && s.hidden);
         s.reveal();
         assert!(!s.hidden);
+    }
+
+    #[test]
+    fn picking_a_lesson_ends_celebration_and_rest() {
+        let mut s = Session::new(Config { goal: 3, pomo_min: 0, ..Config::default() });
+        s.resume(0);
+        assert_eq!(s.phase, Phase::Writing);
+        for _ in 0..3 {
+            s.reward(10);
+        }
+        assert_eq!(s.phase, Phase::Celebrating);
+        s.resume(1000);
+        assert_eq!((s.phase, s.fish), (Phase::Writing, 0));
+        assert_eq!(run(&mut s, 1100, 40_000), None, "no NextLesson after the parent chose");
+        s.take_break(50_000);
+        s.resume(51_000);
+        assert_eq!(s.phase, Phase::Writing);
+        assert_eq!(run(&mut s, 51_100, 200_000), None);
     }
 
     #[test]

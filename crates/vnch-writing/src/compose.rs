@@ -227,6 +227,8 @@ pub fn compose(text: &str) -> Result<Line, ComposeError> {
             let Some(t) = glyphs::tone(l.tone) else { continue };
             let g = glyphs::by_char(l.base as char).ok_or(ComposeError::Unsupported(0))?;
             let (tx, ty) = match l.tone {
+                // under y the dot goes below the first stem, clear of the descender loop
+                Tone::Nang if l.base == b'y' => (14, NANG_Y),
                 Tone::Nang => (g.accent.x, NANG_Y),
                 _ if matches!(l.mark, Some(Mark::Hat) | Some(Mark::Breve)) => (g.accent.x, g.accent.y + MARK_RISE),
                 _ => (g.accent.x, g.accent.y),

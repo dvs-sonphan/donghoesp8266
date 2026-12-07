@@ -199,7 +199,8 @@ fn table_of_134_letters_matches_unicode() {
         assert_eq!(items.len(), want, "{c}: {:?}", items.iter().map(|i| i.glyph.name).collect::<Vec<_>>());
         if let Some(t) = glyphs::tone(l.tone) {
             let ti = items.iter().find(|i| i.glyph.code == t.code).expect("tone item");
-            assert_eq!(ti.x, body.accent.x, "{c}: tone centred on the vowel");
+            let want_x = if l.base == b'y' && l.tone == Tone::Nang { 14 } else { body.accent.x };
+            assert_eq!(ti.x, want_x, "{c}: tone centred on the vowel (ỵ: under the first stem)");
             if l.tone == Tone::Nang {
                 assert!(ti.y < 0, "{c}: nặng below the baseline");
             } else if matches!(l.mark, Some(Mark::Hat) | Some(Mark::Breve)) {

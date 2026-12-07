@@ -127,7 +127,7 @@ pub static GLYPHS: &[Glyph] = &[
         (0, 0),
         &["M 30 64 L 30 -64 Q 30 -96 19 -96 Q 8 -96 8 -64 Q 8 -10 46 30"],
     ),
-    g(0x10D, "S13", Kind::Stroke, 52, (24, 74), (0, 0), &["M 4 30 Q 14 64 26 64 Q 36 64 30 54 Q 24 46 26 50 Q 30 54 48 52"]),
+    g(0x10D, "S13", Kind::Stroke, 52, (24, 74), (0, 0), &["M 4 30 Q 14 64 28 64 Q 38 64 34 54 Q 30 44 22 48 Q 16 54 28 54 L 48 52"]),
     // ---- letters (body 0..64) ------------------------------------------------------------------
     g(
         b'a' as u16,
@@ -249,7 +249,7 @@ pub static GLYPHS: &[Glyph] = &[
         60,
         (30, 74),
         (0, 0),
-        &["M 2 32 L 18 72 Q 20 60 13 60 Q 8 62 18 64 Q 32 68 38 58 L 38 16 Q 38 0 48 0 Q 56 0 59 30"],
+        &["M 2 32 L 17 72 Q 16 58 9 60 Q 3 63 10 66 Q 18 69 28 66 Q 38 62 38 50 L 38 16 Q 38 0 48 0 Q 56 0 59 30"],
     ),
     g(b's' as u16, "s", Kind::Letter, 44, (20, 74), (0, 0), &["M 2 32 L 18 72 Q 36 50 34 26 Q 32 0 17 0 Q 4 0 4 10 Q 4 20 17 20"]),
     g(
@@ -359,13 +359,13 @@ pub static GLYPHS: &[Glyph] = &[
     g(CODE_MARK + 2, "breve", Kind::Mark, 0, (0, 0), (0, 0), &["M -10 12 Q 0 -6 10 12"]),
     g(CODE_MARK + 3, "horn", Kind::Mark, 0, (0, 0), (0, 0), &["M 0 0 Q 9 1 12 12"]),
     g(CODE_MARK + 4, "bar", Kind::Mark, 0, (0, 0), (0, 0), &["M -12 0 L 12 0"]),
-    g(CODE_MARK + 5, "dot", Kind::Mark, 0, (0, 0), (0, 0), &["M 0 0 L 1 1"]),
+    g(CODE_MARK + 5, "dot", Kind::Mark, 0, (0, 0), (0, 0), &["E 0 3 3 3 90 450"]),
     // ---- tones (anchor = bottom centre; nặng: top centre, below the letter) --------------------
     g(CODE_TONE + 1, "T_HUYEN", Kind::Tone, 0, (0, 0), (0, 0), &["M -6 14 L 4 0"]),
     g(CODE_TONE + 2, "T_SAC", Kind::Tone, 0, (0, 0), (0, 0), &["M 6 14 L -4 0"]),
     g(CODE_TONE + 3, "T_HOI", Kind::Tone, 0, (0, 0), (0, 0), &["M -5 12 Q -2 18 4 16 Q 8 12 4 8 Q 0 6 0 0"]),
     g(CODE_TONE + 4, "T_NGA", Kind::Tone, 0, (0, 0), (0, 0), &["M -10 3 Q -6 12 -1 7 Q 4 2 10 11"]),
-    g(CODE_TONE + 5, "T_NANG", Kind::Tone, 0, (0, 0), (0, 0), &["M 0 0 L 1 1"]),
+    g(CODE_TONE + 5, "T_NANG", Kind::Tone, 0, (0, 0), (0, 0), &["E 0 -3 3 3 90 450"]),
 ];
 
 pub fn by_code(code: u16) -> Option<&'static Glyph> {
