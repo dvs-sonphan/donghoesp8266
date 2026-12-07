@@ -53,6 +53,8 @@ struct Line {
 
 // Lay out a word / phrase / single glyph name ("S07", "T_HUYEN") on one line. UTF-8 input.
 Err compose(const char* utf8, Line& out);
+// True for a stroke / tone name ("S07", "T_NANG"): drawn as one glyph, not spelled aloud.
+bool isGlyphName(const char* utf8);
 
 // ---- screen layout (same integers as vnch_writing::layout) --------------------------------------
 constexpr int SCREEN_W = 240, HEAD = 36, FOOT = 288;

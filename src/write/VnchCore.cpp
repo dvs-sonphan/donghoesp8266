@@ -99,6 +99,8 @@ static uint16_t nameCode(const char* t) {
   return 0;
 }
 
+bool isGlyphName(const char* t) { return nameCode(t) != 0; }
+
 struct WordLetter {
   Letter l;
   int16_t x;

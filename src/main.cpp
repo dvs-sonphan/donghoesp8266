@@ -26,6 +26,7 @@ using fs::Dir;
 #include "me/MePet.h"
 #include "me/MeWeb.h"
 #include "me/MeTrig.h"
+#include "write/WriteEngine.h"
 
 
 // --- CONFIG ---
@@ -100,7 +101,8 @@ unsigned long confirmationBeepEndTime = 0;
 // Màn hình mặc định là Mè. Nhấn nút: xem đồng hồ 20 giây rồi quay lại Mè.
 // Báo thức vẫn hiện màn hình báo thức như cũ. Giữ nút 10 giây: reset Wi-Fi.
 MePet me;
-enum ScreenMode { SCREEN_ME, SCREEN_CLOCK };
+WriteEngine write;                           // Tập viết (SCREEN_WRITE)
+enum ScreenMode { SCREEN_ME, SCREEN_CLOCK, SCREEN_WRITE };
 ScreenMode screenMode = SCREEN_CLOCK;       // SCREEN_ME sau khi khởi động xong (nếu có me.pak)
 unsigned long clockScreenUntil = 0;
 const unsigned long CLOCK_SCREEN_MS = 20000;
@@ -123,6 +125,8 @@ void updateMeTimeAndBacklight();
 bool screenWakeActive();
 void showMeScreen();
 void showClockScreen();
+void showWriteScreen();
+void writeSync();
 
 // Button Debounce
 bool lastButtonState = HIGH; // PULLUP -> HIGH là nhả, LOW là nhấn
@@ -827,7 +831,7 @@ void maintainNtp() {
   unsigned long now = millis();
   unsigned long every = timeClient.isTimeSet() ? 3600000UL : 15000UL;
   if (tried && now - lastTry < every) return;
-  if (screenMode == SCREEN_ME && me.busy()) return;
+  if ((screenMode == SCREEN_ME && me.busy()) || (screenMode == SCREEN_WRITE && write.writing())) return;
   tried = true;
   lastTry = now;
   ntpTry();
@@ -877,6 +881,7 @@ void updateClock() {
           // Use alarmCheckTimeStr for 24-hour logic matching!
           if (alarmsList[i].enabled && alarmCheckTimeStr == alarmsList[i].time && currentDateStr == alarmsList[i].date && alarmCheckTimeStr != lastTriggeredMinute) {
               if (!isAlarmRinging) {
+                  write.hide();
                   me.hide(millis()); // Mè nhường màn hình cho báo thức (và dừng tiếng kêu)
                   screenOff = false;
                   isAlarmRinging = true;
@@ -1154,7 +1159,7 @@ void setup() {
   });
   server.on("/api/me", HTTP_GET, [](){
     String out;
-    const char* scr = screenOff ? "off" : (screenMode == SCREEN_ME ? "me" : "clock");
+    const char* scr = screenOff ? "off" : (screenMode == SCREEN_ME ? "me" : screenMode == SCREEN_WRITE ? "write" : "clock");
     me.statusJson(out, scr, backlightPct);
     server.send(200, "application/json", out);
   });
@@ -1223,6 +1228,9 @@ void setup() {
     server.send(302, "text/plain", "");
   });
 
+  write.begin(tft);
+  write.attach(server, {writeSync, []() { return isAlarmRinging; }});
+
   server.begin();
   Serial.println(F("Web Server Started"));
 
@@ -1250,11 +1258,13 @@ void updateMeTimeAndBacklight() {
   me.setTime(valid, h * 60 + m, yday, eday);
   int pct = 100;  // đồng hồ / báo thức: luôn sáng
   if (screenMode == SCREEN_ME && !isAlarmRinging) pct = screenOff ? 0 : me.backlightPct(valid, h);
+  if (screenMode == SCREEN_WRITE && !isAlarmRinging) pct = max<int>(80, me.settings().blDay);  // writing: always bright
   if (screenWakeActive() && pct < 20) pct = 20;  // vừa bấm nút trong lúc tối: sáng 30 s
   setBacklight(pct);
 }
 
 void showClockScreen() {
+  write.hide();
   me.hide(millis());
   screenMode = SCREEN_CLOCK;
   clockScreenUntil = millis() + CLOCK_SCREEN_MS;
@@ -1262,8 +1272,42 @@ void showClockScreen() {
 }
 
 void showMeScreen() {
+  write.hide();
   screenMode = SCREEN_ME;
   if (!isAlarmRinging) me.show(millis());
+  updateMeTimeAndBacklight();
+}
+
+void showWriteScreen() {
+  if (screenMode == SCREEN_WRITE) return;
+  me.hide(millis());
+  screenOff = false;
+  screenMode = SCREEN_WRITE;
+  if (!isAlarmRinging) write.show(millis());
+  updateMeTimeAndBacklight();
+}
+
+// Tập viết asked for another screen (lesson picked, celebration, rest, stop).
+void writeSync() {
+  uint8_t arg;
+  WriteEngine::Next n;
+  while ((n = write.take(arg)) != WriteEngine::N_NONE) {
+    Serial.printf_P(PSTR("[write] -> %s %u heap %u\n"), n == WriteEngine::N_WRITE ? "write" : n == WriteEngine::N_ME ? "me" :
+                    n == WriteEngine::N_CELEBRATE ? "celebrate" : "break", arg, ESP.getFreeHeap());
+    switch (n) {
+      case WriteEngine::N_WRITE: showWriteScreen(); break;
+      case WriteEngine::N_ME: showMeScreen(); break;
+      case WriteEngine::N_CELEBRATE:
+        showMeScreen();
+        if (!isAlarmRinging) me.act(write.celebrateClip(arg), millis());
+        break;
+      case WriteEngine::N_BREAK:
+        showMeScreen();
+        if (!isAlarmRinging) me.act("walk", millis());
+        break;
+      default: break;
+    }
+  }
 }
 
 // Nút bấm (một nút D3):
@@ -1296,6 +1340,12 @@ void stopAlarmByButton() {
 
 void onTap(int taps) {
   if (!me.ok()) return;
+  if (screenMode == SCREEN_WRITE) {  // 1 tap = +1 fish, 2 taps = next lesson
+    if (taps >= 2) write.nextLesson(millis());
+    else write.reward(millis());
+    writeSync();
+    return;
+  }
   if (taps >= 2) {
     showClockScreen();
     Serial.println(F("[btn] x2 -> clock"));
@@ -1323,6 +1373,11 @@ void onTap(int taps) {
 
 void onSleepHold() {
   if (!me.ok()) return;
+  if (screenMode == SCREEN_WRITE) {  // hold 2 s: back to Mè
+    write.stop();
+    writeSync();
+    return;
+  }
   if (screenMode != SCREEN_ME) showMeScreen();
   me.act(me.asleep() ? "wake" : "sleep", millis());
   updateMeTimeAndBacklight();
@@ -1468,6 +1523,7 @@ void loopBody() {
           // giả lập nút (kiểm thử): btn = 1 bấm, btn2 = 2 bấm, btnhold = giữ 2 s
           else if (serialLine == "btn") { if (isAlarmRinging) stopAlarmByButton(); else if (screenDark()) wakeScreen(); else onTap(1); }
           else if (serialLine == "btn2") onTap(2);
+          else if (serialLine == "wr") write.printStat();
           else if (serialLine == "btnhold") onSleepHold();
           else if (serialLine == "sys") printSys("cmd");
           serialLine = "";
@@ -1540,6 +1596,10 @@ void loopBody() {
   }
   me.soundTick(millis());
   
+  if (needScreenRefresh && screenMode == SCREEN_WRITE && !isAlarmRinging) {
+      needScreenRefresh = false;  // after an alarm: draw the page again
+      write.show(millis());
+  }
   if (needScreenRefresh && screenMode == SCREEN_ME && me.ok() && !isAlarmRinging) {
       needScreenRefresh = false;  // hết báo thức / đổi vị trí: vẽ lại Mè
       me.show(millis());
@@ -1564,4 +1624,5 @@ void loopBody() {
 
   // Mè: vẽ khung hình kế tiếp (quạt + mèo) khi đang ở màn hình Mè
   if (screenMode == SCREEN_ME && !isAlarmRinging) me.update(millis());
+  if (!isAlarmRinging) { write.update(millis()); writeSync(); }
 }
