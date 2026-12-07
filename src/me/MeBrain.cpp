@@ -101,12 +101,12 @@ int MeBrain::stepToward(MePose target) {
 int MeBrain::pickTransition(MePose to) {
   int cand[8], n = 0;
   for (int c = 0; c < ME_CLIP_COUNT && n < 8; c++)
-    if (ME_CLIPS[c].start == pose_ && ME_CLIPS[c].end == to) cand[n++] = c;
+    if (const MeClipInfo ci = meClip(c); ci.start == pose_ && ci.end == to) cand[n++] = c;
   return n ? cand[rand32() % n] : -1;
 }
 
 float MeBrain::weight(int c, const MeWorld& w, MePhase ph, uint32_t nowMs) const {
-  const MeClipInfo& ci = ME_CLIPS[c];
+  const MeClipInfo ci = meClip(c);
   bool asleep = asleepPose(pose_);
   // in-place clips only; exceptions: turning over while asleep (curl <-> curl_r), and getting up
   // on four legs for a trick when nobody asked her to stay put
@@ -187,7 +187,7 @@ int MeBrain::next(const MeWorld& w, uint32_t nowMs) {
 
 void MeBrain::finished(int c, uint32_t nowMs, const MeWorld& w) {
   if (c < 0 || c >= ME_CLIP_COUNT) return;
-  const MeClipInfo& ci = ME_CLIPS[c];
+  const MeClipInfo ci = meClip(c);
   pose_ = ci.end;
   last_[2] = last_[1];
   last_[1] = last_[0];

@@ -41,7 +41,7 @@ class MeBrain {
   void begin(uint32_t seed, MePose start = POSE_SIT);
   MePose pose() const { return pose_; }
 
-  // Choose the next clip to play from the current pose (index into ME_CLIPS),
+  // Choose the next clip to play from the current pose (index into the clip table, see meClip()),
   // or -1 to stay still. `nowMs` is a monotonic clock.
   int next(const MeWorld& w, uint32_t nowMs);
   // The clip finished (or was skipped while the screen was elsewhere): take its end pose.

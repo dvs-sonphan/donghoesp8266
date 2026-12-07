@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#include "MeTrig.h"
+
 namespace {
 
 struct C {
@@ -52,7 +54,7 @@ C sky(float L, float v) {  // v: 0 top .. 1 bottom of the glass
 void arc(float t, float iw, float ih, float r, float& x, float& y) {
   float m = r + 2;
   x = m + t * (iw - 2 * m);
-  y = m + (1 - sinf(PI_F * t)) * (ih - 2 * m) * 0.75f;
+  y = m + (1 - meSinf(PI_F * t)) * (ih - 2 * m) * 0.75f;
 }
 
 // anti-aliased coverage of a disc edge from the squared distance: sqrt only near the edge
@@ -111,9 +113,9 @@ void meSkyPrepare(const MeSkyState& s, int w, int h, MeSkyPrep& p) {
   float sunT = clamp01((m - 330) / 780.0f);  // 5:30 .. 18:30
   arc(sunT, (float)iw, (float)ih, r, p.sx, p.sy);
   arc(clamp01(((m - 1080 + 1440) % 1440) / 720.0f), (float)iw, (float)ih, r, p.kx, p.ky);  // 18:00 .. 6:00
-  C sc = mix(SUN_LOW, SUN_HIGH, sinf(PI_F * sunT));
+  C sc = mix(SUN_LOW, SUN_HIGH, meSinf(PI_F * sunT));
   p.sunCol[0] = sc.r, p.sunCol[1] = sc.g, p.sunCol[2] = sc.b;
-  p.cosp = cosf(2 * PI_F * s.moonPhase);
+  p.cosp = meCosf(2 * PI_F * s.moonPhase);
   p.waxing = s.moonPhase < 0.5f;
   // cloud drifts right, 1 px per 4 minutes, and comes back from the left
   p.cr = r * 0.8f;

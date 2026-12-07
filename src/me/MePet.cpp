@@ -50,7 +50,7 @@ bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
   char hdr[ME_PAK_HEADER];
   if (src_.f.size() != ME_PAK_SIZE || !dec_.readAt(0, hdr, ME_PAK_HEADER) || memcmp(hdr, "MEPK", 4) != 0 ||
       memcmp(hdr + 4, ME_ASSET_VERSION, 16) != 0) {
-    Serial.printf("[me] me.pak does not match firmware (want %s, size %u) -> clock only\n", ME_ASSET_VERSION,
+    Serial.printf_P(PSTR("[me] me.pak does not match firmware (want %s, size %u) -> clock only\n"), ME_ASSET_VERSION,
                   (unsigned)ME_PAK_SIZE);
     src_.f.close();
     return false;
@@ -69,7 +69,7 @@ bool MePet::begin(TFT_eSPI& tft, uint32_t seed) {
   brain_.begin(seed, POSE_SIT);
   fanOk_ = loadFan(0);
   ok_ = true;
-  Serial.printf("[me] assets %s OK, %d clips, fan '%s' %s, heap %u\n", ME_ASSET_VERSION, ME_CLIP_COUNT,
+  Serial.printf_P(PSTR("[me] assets %s OK, %d clips, fan '%s' %s, heap %u\n"), ME_ASSET_VERSION, ME_CLIP_COUNT,
                 ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_], fanOk_ ? "OK" : "FAILED", ESP.getFreeHeap());
   return true;
 }
@@ -213,7 +213,7 @@ void MePet::drawFan(int frame) {
   fanSumUs_ += us;
   if (us > fanMaxUs_) fanMaxUs_ = us;
   if (r < 0) {
-    Serial.printf("[me] fan frame %d decode error\n", frame);
+    Serial.printf_P(PSTR("[me] fan frame %d decode error\n"), frame);
     fanOk_ = false;
   }
 }
@@ -231,7 +231,7 @@ void MePet::setFanSpeed(uint8_t s, uint32_t now) {
     brain_.clearFanReaction();
   }
   if (s == 0) fanJustOnPending_ = false;
-  Serial.printf("[me] fan speed %u -> %u (HI %.1f)\n", was, s, fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f);
+  Serial.printf_P(PSTR("[me] fan speed %u -> %u (HI %.1f)\n"), was, s, fanCtl_.valid() ? fanCtl_.heatIndex() : -1.0f);
   if (visible_ && fanOk_) {
     drawFan(1 + s);
     drawFan(headFrame());
@@ -270,7 +270,7 @@ void MePet::show(uint32_t now) {
   if (clip_ < 0 && light_ != palLight_) applyLight(light_);
   drawBand(now);
   drawRest();
-  Serial.printf("[me] show: pose %s, fan %s speed %u, light %u, full redraw %lu us\n",
+  Serial.printf_P(PSTR("[me] show: pose %s, fan %s speed %u, light %u, full redraw %lu us\n"),
                 ME_POSE_NAMES[brain_.pose()], ME_FAN_NAMES[fanModel_ < 0 ? 0 : fanModel_],
                 fanSpeed_, palLight_, (unsigned long)(micros() - t0));
   idleUntil_ = now + 1500;
@@ -288,7 +288,7 @@ void MePet::hide(uint32_t now) {
 uint32_t MePet::scaled(int ms) const {
   // the breeze flutters faster when the fan runs faster
   if (clip_ >= 0 && fanSpeed_ >= 2 &&
-      (ME_CLIPS[clip_].group == G_BREEZE || strstr(ME_CLIPS[clip_].name, "_aaa_") != nullptr)) {
+      (meClip(clip_).group == G_BREEZE || strstr(meClip(clip_).name, "_aaa_") != nullptr)) {
     uint32_t s = (uint32_t)ms * (fanSpeed_ == 2 ? 80 : 62) / 100;
     return s < 30 ? 30 : s;
   }
@@ -321,13 +321,14 @@ void MePet::freeScene() {
 }
 
 void MePet::startClip(int c, uint32_t now) {
-  if (ME_CLIPS[c].sprite && !loadScene()) {
-    Serial.printf("[me] no heap for %s (free %u)\n", ME_CLIPS[c].name, ESP.getFreeHeap());
+  const MeClipInfo ci = meClip(c);
+  if (ci.sprite && !loadScene()) {
+    Serial.printf_P(PSTR("[me] no heap for %s (free %u)\n"), ci.name, ESP.getFreeHeap());
     idleUntil_ = now + 5000;
     return;
   }
-  if (!dec_.openClip(ME_CLIPS[c].blob.off, ME_CLIPS[c].blob.len)) {
-    Serial.printf("[me] cannot open %s\n", ME_CLIPS[c].name);
+  if (!dec_.openClip(ci.blob.off, ci.blob.len)) {
+    Serial.printf_P(PSTR("[me] cannot open %s\n"), ci.name);
     idleUntil_ = now + 5000;
     return;
   }
@@ -347,10 +348,12 @@ void MePet::endClip(uint32_t now, bool drawn) {
   brain_.finished(c, now, world_);
   if (brain_.reactedToFan()) fanJustOnPending_ = false;
   idleUntil_ = now + brain_.gapMs(world_);
-  if (drawn)
-    Serial.printf("[me] %-16s %3u fr %5lu ms (plan %lu) frame avg %lu max %lu us, heap %u\n", ME_CLIPS[c].name, frames_,
-                  (unsigned long)(now - clipT0_), (unsigned long)ME_CLIPS[c].durationMs,
+  if (drawn) {
+    const MeClipInfo ci = meClip(c);
+    Serial.printf_P(PSTR("[me] %-16s %3u fr %5lu ms (plan %lu) frame avg %lu max %lu us, heap %u\n"), ci.name, frames_,
+                  (unsigned long)(now - clipT0_), (unsigned long)ci.durationMs,
                   (unsigned long)(frames_ ? sumFrameUs_ / frames_ : 0), (unsigned long)maxFrameUs_, ESP.getFreeHeap());
+  }
 }
 
 void MePet::update(uint32_t now) {
@@ -379,7 +382,7 @@ void MePet::update(uint32_t now) {
     applyLight(light_);
     drawBand(now);
     drawRest();
-    Serial.printf("[me] light %u, redraw %lu us\n", palLight_, (unsigned long)(micros() - t0));
+    Serial.printf_P(PSTR("[me] light %u, redraw %lu us\n"), palLight_, (unsigned long)(micros() - t0));
   } else if ((int32_t)(now - skyNext_) >= 0) {
     drawSky(now);
   }
@@ -402,7 +405,7 @@ void MePet::update(uint32_t now) {
     } else if (ms == 0) {
       endClip(now, true);
     } else {
-      Serial.printf("[me] %s decode error %d\n", ME_CLIPS[clip_].name, ms);
+      Serial.printf_P(PSTR("[me] %s decode error %d\n"), meClip(clip_).name, ms);
       int c = clip_;
       clip_ = -1;
       dec_.closeClip();
@@ -414,12 +417,13 @@ void MePet::update(uint32_t now) {
     return;
   }
   if (want_ >= 0) {  // owner request: walk to its start pose, then play it
-    int step = brain_.stepToward(ME_CLIPS[want_].start);
+    const MePose wantStart = meClip(want_).start;
+    int step = brain_.stepToward(wantStart);
     if (step >= 0) {
       startClip(step, now);
     } else {
-      if (ME_CLIPS[want_].start != brain_.pose()) {  // no path (should not happen): jump
-        brain_.begin(brain_.rand32(), ME_CLIPS[want_].start);
+      if (wantStart != brain_.pose()) {  // no path (should not happen): jump
+        brain_.begin(brain_.rand32(), wantStart);
         drawRest();
       }
       startClip(want_, now);
@@ -445,7 +449,7 @@ void MePet::command(const String& cmd, uint32_t now) {
     String n = cmd.substring(8);
     n.trim();
     for (int c = 0; c < ME_CLIP_COUNT; c++) {
-      if (n == ME_CLIPS[c].name) {
+      if (n == meClip(c).name) {
         request(c, now);
         return;
       }
@@ -460,8 +464,8 @@ void MePet::command(const String& cmd, uint32_t now) {
     a.trim();
     setFanModel(a == "auto" ? -1 : a.toInt());
   } else if (cmd == "me stat") {
-    Serial.printf("[me] pose %s phase %d time %s %02u:%02u day %u | fan %s speed %u angle %u onMe %d side %c | "
-                  "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us | light %u sky %lu max %lu us\n",
+    Serial.printf_P(PSTR("[me] pose %s phase %d time %s %02u:%02u day %u | fan %s speed %u angle %u onMe %d side %c | "
+                  "HI %.1f | heap %u | fan draws %lu avg %lu max %lu us | light %u sky %lu max %lu us\n"),
                   ME_POSE_NAMES[brain_.pose()], (int)brain_.phase(world_), world_.timeValid ? "ok" : "unknown",
                   world_.minuteOfDay / 60, world_.minuteOfDay % 60, world_.dayOfYear, ME_FAN_NAMES[fanModel_],
                   fanSpeed_, angle_, world_.fanOnMe, world_.fanSide ? world_.fanSide : '-',
@@ -477,7 +481,7 @@ void MePet::command(const String& cmd, uint32_t now) {
     forcedMinute_ = (a == "auto" || c < 0) ? -1 : (int16_t)((a.substring(0, c).toInt() % 24) * 60 + a.substring(c + 1).toInt() % 60);
     updateLight();
     skyNext_ = now;
-    Serial.printf("[me] sky %s, light %u\n", forcedMinute_ < 0 ? "auto" : a.c_str(), light_);
+    Serial.printf_P(PSTR("[me] sky %s, light %u\n"), forcedMinute_ < 0 ? "auto" : a.c_str(), light_);
   } else if (cmd.startsWith("me act ")) {
     String a = cmd.substring(7);
     a.trim();
@@ -495,7 +499,7 @@ void MePet::command(const String& cmd, uint32_t now) {
 // ---------------------------------------------------------------- owner control
 int MePet::clipIndex(const char* name) {
   for (int c = 0; c < ME_CLIP_COUNT; c++)
-    if (strcmp(name, ME_CLIPS[c].name) == 0) return c;
+    if (strcmp(name, meClip(c).name) == 0) return c;
   return -1;
 }
 
@@ -514,14 +518,14 @@ bool MePet::request(int clip, uint32_t now, uint8_t holdPose, uint32_t holdMs) {
 }
 
 bool MePet::act(const char* a, uint32_t now) {
-  struct Act {
-    const char* name;
-    const char* clip;
+  struct Act {  // in flash: copy a row out with memcpy_P
+    char name[10];
+    char clip[14];
     uint8_t hold;
     uint32_t holdMs;
     MeSnd snd;
   };
-  static const Act ACTS[] = {
+  static const Act ACTS[] PROGMEM = {
       {"call", "sit_lookup", POSE_SIT, 120000, SND_TRILL},  {"pet", "sit_purr", POSE_SIT, 120000, SND_NONE},
       {"feed", "sit_eat", POSE_SIT, 120000, SND_MEOW},      {"play", "sit_play", POSE_SIT, 120000, SND_MEW},
       {"sleep", "curl_breathe", POSE_CURL, 1200000, SND_YAWN}, {"wake", "sit_stretch", POSE_SIT, 120000, SND_MEW},
@@ -537,11 +541,13 @@ bool MePet::act(const char* a, uint32_t now) {
     world_.holdPose = POSE_COUNT;
     return true;
   }
-  for (const Act& x : ACTS) {
+  for (const Act& row : ACTS) {
+    Act x;
+    memcpy_P(&x, &row, sizeof x);
     if (strcmp(a, x.name) != 0) continue;
     if (!request(clipIndex(x.clip), now, x.hold, x.holdMs)) return false;
     if (cfg_.sound && x.snd != SND_NONE) snd_.play(x.snd, now);  // she answers right away
-    Serial.printf("[me] act %s\n", a);
+    Serial.printf_P(PSTR("[me] act %s\n"), a);
     return true;
   }
   return false;
@@ -584,13 +590,13 @@ bool MePet::quiet() const {
 // Sounds that belong to clips: natural ones (yawn, eating, sneeze, "aaa") always; chatty
 // mews/meows by chance and at most once every 3 minutes. Never in quiet hours or with sound off.
 void MePet::clipSound(int c, uint32_t now) {
-  struct Cue {
-    const char* prefix;
+  struct Cue {  // in flash: copy a row out with memcpy_P
+    char prefix[15];
     MeSnd snd;
     uint16_t delayMs, everyMs;
     uint8_t count, chance;  // chance in %, 0 = always
   };
-  static const Cue CUES[] = {
+  static const Cue CUES[] PROGMEM = {
       {"sit_yawn", SND_YAWN, 400, 0, 1, 0},          {"loaf_yawn", SND_YAWN, 400, 0, 1, 0},
       {"sit_eat", SND_NOM, 700, 1800, 3, 0},         {"sit_sneeze", SND_SNEEZE, 900, 0, 1, 0},
       {"sit_surprise", SND_SURPRISE, 50, 0, 1, 0},   {"sit_fan_aaa", SND_AAA, 700, 0, 1, 0},
@@ -604,8 +610,11 @@ void MePet::clipSound(int c, uint32_t now) {
       {"stand_cross", SND_MEW, 5600, 0, 1, 50},      {"stand_pounce", SND_SURPRISE, 1250, 0, 1, 0},
   };
   if (!cfg_.sound || quiet()) return;
-  const char* n = ME_CLIPS[c].name;
-  for (const Cue& q : CUES) {
+  const MeClipInfo ci = meClip(c);
+  const char* n = ci.name;
+  for (const Cue& row : CUES) {
+    Cue q;
+    memcpy_P(&q, &row, sizeof q);
     if (strncmp(n, q.prefix, strlen(q.prefix)) != 0) continue;
     if (q.chance) {
       if (chattyEver_ && now - lastChatty_ < 180000) return;
@@ -685,7 +694,12 @@ void MePet::statusJson(String& out, const char* screen, uint8_t backlight) const
     d["pose"] = ME_POSE_NAMES[brain_.pose()];
     d["asleep"] = asleep();
     d["phase"] = world_.timeValid ? PHASE_NAMES[brain_.phase(world_)] : "?";
-    d["clip"] = clip_ >= 0 ? ME_CLIPS[clip_].name : "";
+    if (clip_ >= 0) {
+      MeClipInfo ci = meClip(clip_);
+      d["clip"] = (char*)ci.name;  // char* is copied into the document
+    } else {
+      d["clip"] = "";
+    }
     d["busy"] = clip_ >= 0 || want_ >= 0;
     d["hold"] = world_.holdPose < POSE_COUNT ? ME_POSE_NAMES[world_.holdPose] : "";
     d["holdS"] = world_.holdPose < POSE_COUNT ? (int32_t)(holdUntil_ - millis()) / 1000 : 0;
@@ -716,12 +730,11 @@ void MePet::statusJson(String& out, const char* screen, uint8_t backlight) const
 
 void MePet::clipsJson(String& out) {
   JsonDocument d;
-  static const char* const GN[G_COUNT] = {"IDLE",   "OBSERVE", "GROOM", "PLAY", "EAT",    "REST",
-                                          "SLEEPY", "SLEEP",   "WAKE",  "RARE", "BREEZE", "FAN"};
   for (int c = 0; c < ME_CLIP_COUNT; c++) {
     JsonArray a = d.add<JsonArray>();
-    a.add(ME_CLIPS[c].name);
-    a.add(GN[ME_CLIPS[c].group]);
+    MeClipInfo ci = meClip(c);
+    a.add((char*)ci.name);  // char* is copied into the document
+    a.add(ME_GROUP_NAMES[ci.group]);
   }
   JsonArray fans = d.add<JsonArray>();  // last row: fan model names
   for (int i = 0; i < ME_FAN_COUNT; i++) fans.add(ME_FAN_NAMES[i]);

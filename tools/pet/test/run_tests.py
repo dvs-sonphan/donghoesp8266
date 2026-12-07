@@ -63,6 +63,16 @@ else:
         pass
     print(f"sky OK (contact sheet {OUT / 'sky.png'})")
 
+# ---- sine without libm tables (MeTrig) and the lunar calendar that uses it ----
+exe = build("test_trig", [T / "test_trig.cpp", ROOT / "src/LunarDate.cpp"])
+p = subprocess.run([str(exe)], capture_output=True)
+sys.stderr.write(p.stderr.decode())
+if p.returncode != 0:
+    print("trig FAIL")
+    ok = False
+else:
+    print(p.stdout.decode().strip())
+
 # ---- brain / env (if present) ----
 for name, srcs in (("test_brain", ["test_brain.cpp", "../../../src/me/MeBrain.cpp", "../../../src/me/MeEnv.cpp",
                                   "../../../src/me/MeSound.cpp"]),):

@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
     frames++;
   }
   for (int c = 0; c < ME_CLIP_COUNT; c++) {
-    const MeClipInfo& ci = ME_CLIPS[c];
+    const MeClipInfo ci = meClip(c);
     s = rest[ci.start];
     if (!dec.openClip(ci.blob.off, ci.blob.len)) { fprintf(stderr, "open %s\n", ci.name); return 1; }
     uint32_t total = 0;

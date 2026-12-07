@@ -110,7 +110,7 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
     if (w.fanOnMe && w.fanSpeed && !asleep(before) == !asleep(before)) breezeOpportunities++;
     double dur;
     if (c >= 0) {
-      const MeClipInfo& ci = ME_CLIPS[c];
+      const MeClipInfo ci = meClip(c);
       CHECK(ci.start == before, "clip %s starts at %d but pose is %d", ci.name, ci.start, before);
       if (ci.group == G_RARE) {
         CHECK(ms - lastRare >= MeBrain::RARE_COOLDOWN_MS, "rare clip %s too soon", ci.name);
@@ -170,7 +170,7 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
   printf("\n  never played:");
   int never = 0;
   for (int c = 0; c < ME_CLIP_COUNT; c++)
-    if (!clipCount[c]) { printf(" %s", ME_CLIPS[c].name); never++; }
+    if (!clipCount[c]) { printf(" %s", meClip(c).name); never++; }
   printf(never ? "\n" : " (none)\n");
   if (timeValid) CHECK(never == 0, "%d clips never played in %d days", never, days);
   (void)watchPending;
@@ -190,7 +190,7 @@ static void testControl() {
         int c = b.stepToward((MePose)to);
         CHECK(c >= 0, "no transition from %s toward %s", ME_POSE_NAMES[b.pose()], ME_POSE_NAMES[to]);
         if (c < 0) break;
-        CHECK(ME_CLIPS[c].start == b.pose() && ME_CLIPS[c].end != ME_CLIPS[c].start, "bad step %s", ME_CLIPS[c].name);
+        CHECK(meClip(c).start == b.pose() && meClip(c).end != meClip(c).start, "bad step %s", meClip(c).name);
         b.finished(c, 0, w);
         steps++;
       }
@@ -210,7 +210,7 @@ static void testControl() {
   for (int i = 0; i < 500; i++) {
     int c = b.next(w, i * 10000u);
     if (c >= 0) {
-      CHECK(ME_CLIPS[c].end == POSE_SIT, "held SIT but played %s", ME_CLIPS[c].name);
+      CHECK(meClip(c).end == POSE_SIT, "held SIT but played %s", meClip(c).name);
       b.finished(c, i * 10000u, w);
     }
   }

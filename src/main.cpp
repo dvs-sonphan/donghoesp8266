@@ -25,6 +25,7 @@ using fs::Dir;
 #include "LunarDate.h"
 #include "me/MePet.h"
 #include "me/MeWeb.h"
+#include "me/MeTrig.h"
 
 
 // --- CONFIG ---
@@ -341,11 +342,11 @@ void saveAlarmConfig() {
     size_t n = serializeJson(doc, f);
     f.close();
     if (n > 0 && LittleFS.rename("/alarms.tmp", "/alarms.json"))
-      Serial.println("Alarms saved to LittleFS");
+      Serial.println(F("Alarms saved to LittleFS"));
     else
-      Serial.println("Failed to write alarms");
+      Serial.println(F("Failed to write alarms"));
   } else {
-    Serial.println("Failed to open file for writing alarms");
+    Serial.println(F("Failed to open file for writing alarms"));
   }
 }
 
@@ -366,12 +367,12 @@ void loadAlarmConfig() {
               alarmsList[i].enabled = doc[i]["enabled"] | false;
               alarmsList[i].sound = doc[i]["sound"] | true;
           }
-          Serial.print("Loaded Alarms count: "); Serial.println(alarmCount);
+          Serial.print(F("Loaded Alarms count: ")); Serial.println(alarmCount);
       }
       f.close();
     }
   } else {
-    Serial.println("No saved alarms.json found");
+    Serial.println(F("No saved alarms.json found"));
   }
 }
 
@@ -385,9 +386,9 @@ void saveLocationConfig() {
     size_t n = serializeJson(doc, f);
     f.close();
     if (n > 0 && LittleFS.rename("/location.tmp", "/location.json"))
-      Serial.println("Location saved to LittleFS");
+      Serial.println(F("Location saved to LittleFS"));
     else
-      Serial.println("Failed to write location");
+      Serial.println(F("Failed to write location"));
   }
 }
 
@@ -518,8 +519,8 @@ void drawHalfGauge(int x, int y, int r, float value, float minVal, float maxVal,
   
   for(int a = angleStart; a <= angleEnd; a+=3) {
      float rad = a * DEG_TO_RAD;
-     int x0 = x + cos(rad) * r;
-     int y0 = y + sin(rad) * r;
+     int x0 = x + meCosf(rad) * r;
+     int y0 = y + meSinf(rad) * r;
      tft.fillCircle(x0, y0, thickness/2, 0x18E3); // Dark arc bg
   }
   
@@ -530,8 +531,8 @@ void drawHalfGauge(int x, int y, int r, float value, float minVal, float maxVal,
   
   for(int a = angleStart; a <= valAngle; a+=3) {
      float rad = a * DEG_TO_RAD;
-     int x0 = x + cos(rad) * r;
-     int y0 = y + sin(rad) * r;
+     int x0 = x + meCosf(rad) * r;
+     int y0 = y + meSinf(rad) * r;
      tft.fillCircle(x0, y0, thickness/2, color);
   }
   
@@ -560,7 +561,7 @@ void setup_wifi() {
   tft.fillScreen(COLOR_BG);
   tft.setTextColor(TFT_WHITE, COLOR_BG);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString("Connecting Wi-Fi...", 120, 140, 4);
+  tft.drawString(F("Connecting Wi-Fi..."), 120, 140, 4);
 
   WiFiManager wifiManager;
   // Uncomment dòng dưới nếu muốn thiết bị tự xóa mật khẩu cũ mỗi lần khởi động (để test portal)
@@ -571,30 +572,30 @@ void setup_wifi() {
     tft.fillScreen(COLOR_BG);
     tft.setTextColor(TFT_WHITE, COLOR_BG);
     tft.setTextDatum(MC_DATUM);
-    tft.drawString("WI-FI SETUP", 120, 60, 4);
+    tft.drawString(F("WI-FI SETUP"), 120, 60, 4);
     
     tft.setTextColor(NEON_GREEN, COLOR_BG);
-    tft.drawString("1. Connect to Phone Wi-Fi:", 120, 110, 2);
+    tft.drawString(F("1. Connect to Phone Wi-Fi:"), 120, 110, 2);
     tft.setTextColor(TFT_CYAN, COLOR_BG);
-    tft.drawString("DongHoESP_Setup", 120, 140, 4);
+    tft.drawString(F("DongHoESP_Setup"), 120, 140, 4);
     
     tft.setTextColor(TFT_WHITE, COLOR_BG);
-    tft.drawString("2. Open Web Browser:", 120, 190, 2);
+    tft.drawString(F("2. Open Web Browser:"), 120, 190, 2);
     tft.setTextColor(NEON_YELLOW, COLOR_BG);
-    tft.drawString("192.168.4.1", 120, 220, 4);
+    tft.drawString(F("192.168.4.1"), 120, 220, 4);
     
     tft.setTextColor(COLOR_GREY, COLOR_BG);
-    tft.drawString("Wait 2 mins or Restart!", 120, 280, 2);
+    tft.drawString(F("Wait 2 mins or Restart!"), 120, 280, 2);
   });
 
   // Khi người dùng bấm nút SAVE trên điện thoại -> Thoát chế độ Portal và RESET mạch
   wifiManager.setSaveConfigCallback([]() {
-    Serial.println("WiFi saved by user! Restarting...");
+    Serial.println(F("WiFi saved by user! Restarting..."));
     tft.fillScreen(COLOR_BG);
     tft.setTextColor(NEON_GREEN, COLOR_BG);
-    tft.drawString("Wi-Fi Saved!", 120, 140, 4);
+    tft.drawString(F("Wi-Fi Saved!"), 120, 140, 4);
     tft.setTextColor(TFT_WHITE, COLOR_BG);
-    tft.drawString("Restarting clock...", 120, 180, 2);
+    tft.drawString(F("Restarting clock..."), 120, 180, 2);
     delay(2000); // Chờ 2s để hiện UI thông báo
     ESP.restart(); // Mạnh tay reset lại thiết bị nguyên bản cho chắc chắn gắn Wi-Fi
   });
@@ -603,7 +604,7 @@ void setup_wifi() {
   wifiManager.setTimeout(180); 
 
   if (!wifiManager.autoConnect("DongHoESP_Setup")) {
-    Serial.println("Failed to connect and hit timeout");
+    Serial.println(F("Failed to connect and hit timeout"));
     delay(3000);
     ESP.restart();
     delay(5000);
@@ -612,7 +613,7 @@ void setup_wifi() {
   // Chạy tới đây nghĩa là đã kết nối Wi-Fi thành công (Trường hợp có Wi-Fi nhớ sẵn)
   tft.fillScreen(COLOR_BG);
   tft.setTextColor(NEON_GREEN, COLOR_BG);
-  tft.drawString("Wi-Fi Connected!", 120, 160, 4);
+  tft.drawString(F("Wi-Fi Connected!"), 120, 160, 4);
   
   // Hiển thị IP Mạch đang xài nội bộ ra cho vui vẻ
   tft.setTextColor(TFT_WHITE, COLOR_BG);
@@ -623,14 +624,21 @@ void setup_wifi() {
 // ... Mã phía dưới ... 
 void fetchWeather() {
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("Fetching weather for " + locConfig.city + "...");
+    Serial.print(F("Fetching weather for ")); Serial.print(locConfig.city); Serial.println(F("..."));
     
     // Tạo URL Động từ Tọa độ
     // HTTP thường (không TLS): BearSSL cần ~25 KB heap, không còn đủ khi chạy Mè -> treo WiFi.
     // Dữ liệu thời tiết công khai, không có thông tin bí mật.
-    String weatherURL = "http://api.open-meteo.com/v1/forecast?latitude=" + String(locConfig.lat, 4) + "&longitude=" + String(locConfig.lon, 4) + "&daily=weather_code,temperature_2m_max,temperature_2m_min&current=temperature_2m,relative_humidity_2m,weather_code,is_day&timezone=auto&forecast_days=3";
+    String weatherURL;
+    weatherURL.reserve(260);
+    weatherURL += F("http://api.open-meteo.com/v1/forecast?latitude=");
+    weatherURL += String(locConfig.lat, 4);
+    weatherURL += F("&longitude=");
+    weatherURL += String(locConfig.lon, 4);
+    weatherURL += F("&daily=weather_code,temperature_2m_max,temperature_2m_min&current=temperature_2m,"
+                    "relative_humidity_2m,weather_code,is_day&timezone=auto&forecast_days=3");
     
-    Serial.printf("Heap before weather: %u (max block %u)\n", ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
+    Serial.printf_P(PSTR("Heap before weather: %u (max block %u)\n"), ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
     WiFiClient client;
     HTTPClient http;
     // Increased timeout
@@ -638,62 +646,70 @@ void fetchWeather() {
 
     if (http.begin(client, weatherURL)) {
       int httpCode = http.GET();
-      Serial.print("HTTP Code: "); Serial.println(httpCode);
+      Serial.print(F("HTTP Code: ")); Serial.println(httpCode);
 
       if (httpCode > 0) {
         if (httpCode == HTTP_CODE_OK) {
            // Reverted to getString for stability
            String payload = http.getString();
-           Serial.println("Payload received"); // Debug
+           Serial.println(F("Payload received")); // Debug
            
            JsonDocument filter;
-           filter["current"]["temperature_2m"] = true;
-           filter["current"]["relative_humidity_2m"] = true;
-           filter["current"]["weather_code"] = true;
-           filter["current"]["is_day"] = true;
-           filter["daily"]["weather_code"] = true;
-           filter["daily"]["temperature_2m_max"] = true;
-           filter["daily"]["temperature_2m_min"] = true;
+           filter[F("current")][F("temperature_2m")] = true;
+           filter[F("current")][F("relative_humidity_2m")] = true;
+           filter[F("current")][F("weather_code")] = true;
+           filter[F("current")][F("is_day")] = true;
+           filter[F("daily")][F("weather_code")] = true;
+           filter[F("daily")][F("temperature_2m_max")] = true;
+           filter[F("daily")][F("temperature_2m_min")] = true;
 
            JsonDocument doc;
            DeserializationError error = deserializeJson(doc, payload, DeserializationOption::Filter(filter));
            
            if (!error) {
-             currentTemp = doc["current"]["temperature_2m"];
-             currentHum = doc["current"]["relative_humidity_2m"] | -1;
-             currentCode = doc["current"]["weather_code"];
-             isDay = doc["current"]["is_day"];
+             currentTemp = doc[F("current")][F("temperature_2m")];
+             currentHum = doc[F("current")][F("relative_humidity_2m")] | -1;
+             currentCode = doc[F("current")][F("weather_code")];
+             isDay = doc[F("current")][F("is_day")];
              
              // Check if daily exists
-             if (doc.containsKey("daily")) {
+             if (doc[F("daily")].is<JsonObject>()) {
                 // todayMoonPhase calculated locally now
 
                 for(int i=0; i<3; i++) {
-                   dailyCode[i] = doc["daily"]["weather_code"][i];
-                   dailyTempMax[i] = doc["daily"]["temperature_2m_max"][i];
-                   dailyTempMin[i] = doc["daily"]["temperature_2m_min"][i];
+                   dailyCode[i] = doc[F("daily")][F("weather_code")][i];
+                   dailyTempMax[i] = doc[F("daily")][F("temperature_2m_max")][i];
+                   dailyTempMin[i] = doc[F("daily")][F("temperature_2m_min")][i];
                 }
                 weatherLoaded = true;
-                Serial.println("Weather updated successfully!");
+                Serial.println(F("Weather updated successfully!"));
              } else {
-                Serial.println("Error: 'daily' key missing in JSON");
+                Serial.println(F("Error: 'daily' key missing in JSON"));
              }
            } else {
-             Serial.print("JSON Deserialize failed: ");
+             Serial.print(F("JSON Deserialize failed: "));
              Serial.println(error.c_str());
              Serial.println(payload); // Print payload to debug
            }
         }
       } else {
-         Serial.printf("HTTP GET failed, error: %s\n", http.errorToString(httpCode).c_str());
+         Serial.printf_P(PSTR("HTTP GET failed, error: %s\n"), http.errorToString(httpCode).c_str());
       }
       http.end();
     } else {
-      Serial.println("Unable to connect to server");
+      Serial.println(F("Unable to connect to server"));
     }
   } else {
-    Serial.println("WiFi not connected!");
+    Serial.println(F("WiFi not connected!"));
   }
+}
+
+// Tên thứ trong Flash (3 ký tự + NUL mỗi tên).
+static const char DAY_NAMES[7][4] PROGMEM = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+static String dayName(int wday) {
+  char b[4];
+  strcpy_P(b, DAY_NAMES[(unsigned)wday % 7]);
+  return String(b);
 }
 
 // --- UI SECTIONS ---
@@ -712,13 +728,7 @@ void drawForecastTop() {
      time_t future = now + (i * 86400); 
      struct tm * ti = localtime(&future);
      
-     String dayStr = "";
-     switch(ti->tm_wday) {
-       case 0: dayStr = "SUN"; break; case 1: dayStr = "MON"; break;
-       case 2: dayStr = "TUE"; break; case 3: dayStr = "WED"; break;
-       case 4: dayStr = "THU"; break; case 5: dayStr = "FRI"; break;
-       case 6: dayStr = "SAT"; break;
-     }
+     String dayStr = dayName(ti->tm_wday);
 
      tft.setTextDatum(TC_DATUM);
      tft.setTextColor(TFT_WHITE, COLOR_BG);
@@ -741,17 +751,11 @@ void drawMiddleInfo() {
   time_t rawtime = timeClient.getEpochTime();
   struct tm * ti = localtime(&rawtime);
   
-  String dayStr = "";
-  switch(ti->tm_wday) {
-   case 0: dayStr = "SUN"; break; case 1: dayStr = "MON"; break;
-   case 2: dayStr = "TUE"; break; case 3: dayStr = "WED"; break;
-   case 4: dayStr = "THU"; break; case 5: dayStr = "FRI"; break;
-   case 6: dayStr = "SAT"; break;
-  }
+  String dayStr = dayName(ti->tm_wday);
   
   // Format dd/mm/yyyy
   char dateNumBuf[20];
-  snprintf(dateNumBuf, sizeof(dateNumBuf), "%02d/%02d/%04d", ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
+  snprintf_P(dateNumBuf, sizeof(dateNumBuf), PSTR("%02d/%02d/%04d"), ti->tm_mday, ti->tm_mon + 1, ti->tm_year + 1900);
   
   String dateStr = dayStr + ", " + String(dateNumBuf);
   
@@ -771,7 +775,7 @@ void drawMiddleInfo() {
   int l_mm = (int)lunarInfo.get_lunar_mm();
   
   char lunarBuf[20];
-  sprintf(lunarBuf, "%d/%d AL", l_dd, l_mm); 
+  sprintf_P(lunarBuf, PSTR("%d/%d AL"), l_dd, l_mm); 
   String lunarStr = String(lunarBuf);
   
   tft.setTextDatum(TR_DATUM); // Canh lề phải để chữ không bị tràn màn hình
@@ -808,7 +812,7 @@ static uint8_t ntpServer = 0;
 bool ntpTry() {
   unsigned long t0 = millis();
   bool ok = timeClient.forceUpdate();
-  Serial.printf("NTP %s %s (%lu ms)\n", NTP_SERVERS[ntpServer], ok ? "synced" : "failed",
+  Serial.printf_P(PSTR("NTP %s %s (%lu ms)\n"), NTP_SERVERS[ntpServer], ok ? "synced" : "failed",
                 millis() - t0);
   if (!ok) {
     ntpServer = (ntpServer + 1) % (sizeof(NTP_SERVERS) / sizeof(NTP_SERVERS[0]));
@@ -839,18 +843,18 @@ void updateClock() {
   if (displayH == 0) displayH = 12;
   
   char timeBuf[10];
-  sprintf(timeBuf, "%02d:%02d", displayH, m);
+  sprintf_P(timeBuf, PSTR("%02d:%02d"), displayH, m);
   String tStr = String(timeBuf); // Display string (12-hour)
   
   char alarmTimeBuf[10];
-  sprintf(alarmTimeBuf, "%02d:%02d", h, m);
+  sprintf_P(alarmTimeBuf, PSTR("%02d:%02d"), h, m);
   String alarmCheckTimeStr = String(alarmTimeBuf); // Logic string (24-hour)
   
   if(tStr != lastTimeStr) {
       char dateBuf[12];
       time_t rawtime = timeClient.getEpochTime();
       struct tm * ti = localtime(&rawtime);
-      snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d", ti->tm_year + 1900, ti->tm_mon + 1, ti->tm_mday);
+      snprintf_P(dateBuf, sizeof(dateBuf), PSTR("%04d-%02d-%02d"), ti->tm_year + 1900, ti->tm_mon + 1, ti->tm_mday);
       String currentDateStr = String(dateBuf);
       
       if (clockVisible() && !needScreenRefresh) {
@@ -882,7 +886,7 @@ void updateClock() {
                   alarmStopTimeout = millis() + 60000; // Đổ chuông tối đa 1 phút
                   ringingAlarmNote = alarmsList[i].note;
                   ringingAlarmSound = alarmsList[i].sound;
-                  Serial.println("ALARM TRIGGERED: " + ringingAlarmNote);
+                  Serial.print(F("ALARM TRIGGERED: ")); Serial.println(ringingAlarmNote);
                   
                   // HIỂN THỊ NOTE TOÀN MÀN HÌNH BẰNG MÀU ĐEN (NỀN TỐI)
                   tft.fillScreen(COLOR_BG);
@@ -904,9 +908,9 @@ void updateClock() {
                           tft.drawString(ringingAlarmNote, 120, 100, 4); // Chữ to giữa màn hình
                       }
                   } else {
-                      tft.drawString("ALARM!", 120, 100, 4); // Chữ to giữa màn hình
+                      tft.drawString(F("ALARM!"), 120, 100, 4); // Chữ to giữa màn hình
                   }
-                  tft.drawString("Press button to dismiss", 120, 200, 2); 
+                  tft.drawString(F("Press button to dismiss"), 120, 200, 2); 
               }
           }
       }
@@ -923,11 +927,11 @@ void updateGauges() {
   float h = dht.readHumidity();
   
   // -- Debug Cảm biến DHT --
-  Serial.print("DHT Debug - T: ");
+  Serial.print(F("DHT Debug - T: "));
   Serial.print(t);
-  Serial.print("°C, H: ");
+  Serial.print(F("°C, H: "));
   Serial.print(h);
-  Serial.println("%");
+  Serial.println(F("%"));
   
   roomTemp = t;
   roomHum = h;
@@ -937,7 +941,7 @@ void updateGauges() {
   else me.climate(NAN, NAN, millis());
 
   if(isnan(t)) {
-      Serial.println("DHT Read Failed! Lỗi đọc cảm biến (Kiểm tra dây)");
+      Serial.println(F("DHT Read Failed! Lỗi đọc cảm biến (Kiểm tra dây)"));
   }
   
   // --- Pin: Mè buồn ngủ khi pin yếu kéo dài (chỉ khi điện áp hợp lý: có pin thật) ---
@@ -956,8 +960,8 @@ void updateGauges() {
   int r = 28;  // Tăng kích thước vòng cung (từ 24 lên 28)
   int yCenter = 265; // Đẩy toàn bộ cấu trúc xuống dưới thấp hơn (từ 240 lên 265)
   
-  char tBuf[10]; sprintf(tBuf, "%.2fC", t);
-  char hBuf[10];  sprintf(hBuf, "%.2f%%", h);
+  char tBuf[10]; sprintf_P(tBuf, PSTR("%.2fC"), t);
+  char hBuf[10];  sprintf_P(hBuf, PSTR("%.2f%%"), h);
   
   // --- Tính toán % PIN thay cho % sóng Wi-Fi từ A0 ---
   int rawADC = analogRead(A0);
@@ -975,16 +979,16 @@ void updateGauges() {
   if(batPct > 100) batPct = 100;
   if(batPct < 0) batPct = 0;
 
-  char bBuf[10]; sprintf(bBuf, "%d%%", batPct); 
+  char bBuf[10]; sprintf_P(bBuf, PSTR("%d%%"), batPct); 
   
   drawHalfGauge(45, yCenter, r, t, 0, 50, 0x921F, "T", String(tBuf)); // Purple
   drawHalfGauge(120, yCenter, r, h, 0, 100, 0x041F, "H", String(hBuf)); // Blue
   drawHalfGauge(195, yCenter, r, batPct, 0, 100, NEON_GREEN, "B", String(bBuf)); // Green (Pin)
   
   // In Debug pin
-  Serial.print("Battery - ADC: "); Serial.print(rawADC);
-  Serial.print(" | Volt: "); Serial.print(voltage);
-  Serial.print("V | "); Serial.print(batPct); Serial.println("%");
+  Serial.print(F("Battery - ADC: ")); Serial.print(rawADC);
+  Serial.print(F(" | Volt: ")); Serial.print(voltage);
+  Serial.print(F("V | ")); Serial.print(batPct); Serial.println(F("%"));
   
   lastRenderedTemp = t;
   lastRenderedHum = h;
@@ -992,7 +996,7 @@ void updateGauges() {
 
 void setup() {
   Serial.begin(115200);
-  Serial.printf("\n[sys] boot, reset: %s, core %s, sdk %s\n", ESP.getResetReason().c_str(),
+  Serial.printf_P(PSTR("\n[sys] boot, reset: %s, core %s, sdk %s\n"), ESP.getResetReason().c_str(),
                 ESP.getCoreVersion().c_str(), ESP.getSdkVersion());
 
   // Kích hoạt Software & Hardware Watchdog (Tối đa 1.5 - 3.2s)
@@ -1000,7 +1004,7 @@ void setup() {
 
   // Khởi tạo LittleFS để lưu Báo Thức
   if(!LittleFS.begin()) {
-    Serial.println("An Error has occurred while mounting LittleFS");
+    Serial.println(F("An Error has occurred while mounting LittleFS"));
   } else {
     loadLocationConfig();
     loadAlarmConfig();
@@ -1037,8 +1041,8 @@ void setup() {
   pinMode(SNOOZE_BTN_PIN, INPUT_PULLUP);
   
   // Wait for NTP Sync
-  tft.drawString("Syncing Time...", 120, 180, 4);
-  Serial.print("Syncing Time");
+  tft.drawString(F("Syncing Time..."), 120, 180, 4);
+  Serial.print(F("Syncing Time"));
   Serial.println();
   // Mỗi lần thử chờ tối đa 1 s; sau 8 lần (2 vòng server) thì chạy tiếp,
   // maintainNtp() sẽ thử lại mỗi 15 s.
@@ -1220,7 +1224,7 @@ void setup() {
   });
 
   server.begin();
-  Serial.println("Web Server Started");
+  Serial.println(F("Web Server Started"));
 
   updateClock(); // Initial draw
   updateGauges();
@@ -1308,10 +1312,12 @@ void onTap(int taps) {
     Serial.println(F("[btn] twitch"));
     return;
   }
-  static const char* const ROT[] = {"call", "walk", "pet", "leap", "jump", "play", "cross", "hop",
-                                     "butterfly", "pounce", "peek", "bow", "zoom"};
+  static const char ROT[][10] PROGMEM = {"call", "walk", "pet", "leap", "jump", "play", "cross", "hop",
+                                          "butterfly", "pounce", "peek", "bow", "zoom"};
   static uint8_t r = 0;
-  me.act(ROT[r], now);
+  char act[10];
+  strcpy_P(act, ROT[r]);
+  me.act(act, now);
   r = (r + 1) % (sizeof(ROT) / sizeof(ROT[0]));
 }
 
@@ -1331,8 +1337,8 @@ void printSys(const char* why) {
   FSInfo fs;
   bool fsOk = LittleFS.info(fs);
   uint32_t heap = ESP.getFreeHeap();
-  Serial.printf("[sys] %s up %lus heap %u (min %u) maxblk %u frag %u%% stack %u "
-                "loop max %lu us n %lu >50ms %lu cpu %u rssi %d ntp %d fs %u/%u sketch %u free %u\n",
+  Serial.printf_P(PSTR("[sys] %s up %lus heap %u (min %u) maxblk %u frag %u%% stack %u "
+                "loop max %lu us n %lu >50ms %lu cpu %u rssi %d ntp %d fs %u/%u sketch %u free %u\n"),
                 why, millis() / 1000, heap, heapMin, ESP.getMaxFreeBlockSize(),
                 ESP.getHeapFragmentation(), ESP.getFreeContStack(), (unsigned long)loopMaxUs,
                 (unsigned long)loopCount, (unsigned long)loopOver50ms, ESP.getCpuFreqMHz(),
@@ -1379,7 +1385,7 @@ void loopBody() {
               tft.setTextColor(TFT_RED, COLOR_BG);
               // Nền đen để đè chữ, tránh nhòe
               tft.setTextPadding(240); 
-              tft.drawString("RECONNECTING WI-FI...", 120, 315, 2);
+              tft.drawString(F("RECONNECTING WI-FI..."), 120, 315, 2);
               tft.setTextPadding(0);
               wasDisconnected = true;
           }
@@ -1419,13 +1425,13 @@ void loopBody() {
           // Đang nhấn giữ, kiểm tra xem đã qua 10 giây chưa
           if (!longPressHandled && held > WIFI_RESET_HOLD_MS) {
               longPressHandled = true;
-              Serial.println("Long press detected: Resetting WiFi...");
+              Serial.println(F("Long press detected: Resetting WiFi..."));
               me.hide(millis());
               setBacklight(100);
               tft.fillScreen(COLOR_BG);
               tft.setTextColor(TFT_WHITE, COLOR_BG);
               tft.setTextDatum(MC_DATUM);
-              tft.drawString("RESETTING WI-FI...", 120, 160, 4);
+              tft.drawString(F("RESETTING WI-FI..."), 120, 160, 4);
               digitalWrite(BUZZER_PIN, HIGH); // Kêu dài 1 giây báo hiệu đã reset
               delay(1000);
               digitalWrite(BUZZER_PIN, LOW);

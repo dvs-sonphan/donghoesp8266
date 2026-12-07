@@ -1,7 +1,7 @@
 #ifndef vn_lunar_h
 #define vn_lunar_h
 
-#include <Arduino.h>
+#include <stdint.h>
 
 class vn_lunar
 {
