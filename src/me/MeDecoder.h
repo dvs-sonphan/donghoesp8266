@@ -21,6 +21,9 @@ class MeSink {
   virtual void beginRect(int x, int y, int w, int h) = 0;
   virtual void row(const uint8_t* idx, int w) = 0;
   virtual void endRect() = 0;
+  // Called often while a row is being inflated (every PUMP_BYTES output bytes): a sink that
+  // streams to hardware feeds its FIFO here, so transfer and decoding overlap.
+  virtual void pump() {}
 };
 
 // What lies behind Mè (for sprite frames): plain wall colour per screen row, plus the grass tuft.
@@ -88,6 +91,9 @@ class MeDecoder {
   int inflateRects(uint32_t zoff, uint32_t zbytes, const uint16_t* rects, int nr, MeSink& sink);
   int drawSprite(uint32_t off, int ms, int dx, int dy, bool mirror, MeSink& sink);
   void inflateInit(uint32_t zoff, uint32_t zbytes);
+  // Inflate exactly n bytes into dst, pumping the sink in between. false on a deflate error.
+  bool inflateRow(uint8_t* dst, int n, MeSink& sink);
+  static const int PUMP_BYTES = 32;
 
   MeSource* src_ = nullptr;
   Ctx ctx_;

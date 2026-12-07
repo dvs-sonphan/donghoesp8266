@@ -30,7 +30,9 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
   as volume. `digitalWrite(15, …)` kills the waveform, so main only drives the buzzer LOW when
   `!me.soundBusy()`; alarms call `me.hide()` which stops the voice. Ticked from loop and from every
   decoded TFT row so glides stay smooth during 90 ms frames. Clip → sound cues: `MePet::clipSound()`.
-- Heap after this feature: ~27.1 KB free idle (was 29.0 KB). String tables live in RAM on ESP8266.
+- Heap (2026-12-08): ~32.9 KB free idle. Keep string literals and tables out of DRAM: `F()`/`PSTR`/`printf_P`,
+  `PROGMEM` + `memcpy_P` (clip table: `meClip(c)`), no libm sin/cos (use `MeTrig.h`). Check with a
+  linker map (`PLATFORMIO_BUILD_FLAGS="-Wl,-Map,..."`).
 
 ## Where things are
 | Part | Files |
@@ -90,11 +92,12 @@ touch the band (builder asserts it).
 - LittleFS 3048 KB; builder limit `FS_BUDGET = FS - 96 KB` = 2952 KB; estimate now 2864 KB → **88 KB
   headroom** (2026-12-07, joint palette). New poses cost ~10 KB each in the sprite bank; sprite clip frames only 12 B. Prefer reusing
   poses (mirror, dx/dy) and `loop()`; drop something before adding art.
-- Free heap while running ~29 KB (min seen 23 KB under web load). Never add TLS or big buffers
+- Free heap while running ~32.9 KB (min 28.9 KB with a sprite clip's scene loaded). Never add TLS or big buffers
   without `sys` measurements. Cont stack: 1.4 KB free at worst.
-- Frame cost: small dirty-rect 5–7 ms; whole-cat pose change ~92 ms (SPI bound). Full Mè redraw ~270 ms (incl. sky window).
-  Sprite frames (measured 2026-11-29): side walk ~111 ms, hops ~64–95 ms, first frame of a run ~150 ms
-  (erases the whole cat area). Moving clips run 10–60 % longer than their plan.
+- Frame cost (2026-12-08, `TftSink` streams the SPI FIFO while the decoder inflates, ~15 % above the
+  10 MHz SPI minimum): small dirty-rect 5–7 ms; whole-cat pose change ~66 ms; full Mè redraw ~207 ms;
+  fan frame ~19 ms; side walk ~75 ms/frame (stand_walk 5644 ms vs plan 5640). Anything drawn through
+  the decoder must keep calling `sink.pump()` (see `MeDecoder::inflateRow`) or the overlap is lost.
 - No blocking calls mid-clip: NTP / weather already wait for `!me.busy()`. Any new network or
   filesystem work must do the same.
 

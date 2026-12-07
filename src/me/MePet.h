@@ -88,11 +88,21 @@ class MePet {
     TFT_eSPI* tft = nullptr;
     const uint16_t* pal = nullptr;
     MeSoundOut* snd = nullptr;  // keeps glides smooth while a big frame is drawn
-    uint16_t line[MeDecoder::MAX_W];
-    bool swap = false;
+    uint16_t line[MeDecoder::MAX_W];  // scratch row for the sky (not used by the sink itself)
     void beginRect(int x, int y, int w, int h) override;
     void row(const uint8_t* idx, int w) override;
     void endRect() override;
+    void pump() override;
+
+   private:
+    // Rows are queued as palette indices and streamed to the SPI FIFO 32 pixels (64 bytes) at a
+    // time without waiting for the transfer: the decoder inflates the next bytes meanwhile.
+    static const int QN = 512;  // power of two, >= 2 rows
+    static const int CHUNK = 32;
+    uint8_t q_[QN];
+    uint16_t qh_ = 0, qt_ = 0;  // head = next pixel to send, tail = next free slot (mod QN)
+    uint16_t queued() const { return (uint16_t)(qt_ - qh_); }
+    void send(int n);
   };
 
   bool loadFan(int model);

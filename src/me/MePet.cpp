@@ -20,21 +20,58 @@ int MePet::FsSource::read(uint8_t* buf, int n) {
 }
 
 void MePet::TftSink::beginRect(int x, int y, int w, int h) {
-  swap = tft->getSwapBytes();
-  tft->setSwapBytes(true);  // palette holds native RGB565 values
   tft->startWrite();
   tft->setAddrWindow(x, y, w, h);
+  qh_ = qt_ = 0;
+}
+
+// Send n (<= CHUNK) queued pixels as one SPI transfer; returns as soon as it has started.
+void MePet::TftSink::send(int n) {
+  uint32_t wd[CHUNK / 2];
+  for (int i = 0; i < n; i += 2) {
+    uint16_t a = pal[q_[(qh_ + i) & (QN - 1)]];
+    uint16_t b = i + 1 < n ? pal[q_[(qh_ + i + 1) & (QN - 1)]] : 0;
+    // RGB565 goes out high byte first; W0's low byte is sent first
+    wd[i >> 1] = (uint32_t)(uint16_t)((a >> 8) | (a << 8)) | (uint32_t)(uint16_t)((b >> 8) | (b << 8)) << 16;
+  }
+  qh_ += n;
+  const uint32_t bits = n * 16 - 1;
+  volatile uint32_t* fifo = &SPI1W0;
+  while (SPI1CMD & SPIBUSY) {
+  }
+  SPI1U1 = (bits << SPILMOSI) | (bits << SPILMISO);
+  for (int i = 0; i < (n + 1) >> 1; i++) fifo[i] = wd[i];
+  SPI1CMD |= SPIBUSY;
+}
+
+void MePet::TftSink::pump() {
+  if (queued() >= CHUNK && !(SPI1CMD & SPIBUSY)) send(CHUNK);
 }
 
 void MePet::TftSink::row(const uint8_t* idx, int w) {
-  for (int i = 0; i < w; i++) line[i] = pal[idx[i]];
-  tft->pushPixels(line, w);
+  while (w > 0) {
+    int space = QN - queued();
+    if (space < CHUNK) {  // full: push a chunk out (waits for the one in flight)
+      send(CHUNK);
+      continue;
+    }
+    int at = qt_ & (QN - 1);
+    int n = w < space ? w : space;
+    if (n > QN - at) n = QN - at;
+    memcpy(q_ + at, idx, n);
+    qt_ += n;
+    idx += n;
+    w -= n;
+  }
+  pump();
   if (snd) snd->tick(millis());
 }
 
 void MePet::TftSink::endRect() {
+  while (queued() > 0) send(queued() < CHUNK ? queued() : CHUNK);
+  while (SPI1CMD & SPIBUSY) {
+  }
   tft->endWrite();
-  tft->setSwapBytes(swap);
 }
 
 // ---------------------------------------------------------------- setup

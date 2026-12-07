@@ -160,7 +160,6 @@ int MeDecoder::drawSprite(uint32_t off, int ms, int dx, int dy, bool mirror, MeS
   lastReset_ = false;
   lx0_ = cx0, ly0_ = cy0, lx1_ = cur ? cx1 : cx0, ly1_ = cur ? cy1 : cy0;
   if (!cur && !prev) return ms ? ms : 1;
-  TINF_DATA* d = &ctx_.d;
   if (cur) inflateInit(off + 20, z);
   int next = 0;  // next source row to inflate
   const uint8_t* bush = scene_->bush;
@@ -174,10 +173,7 @@ int MeDecoder::drawSprite(uint32_t off, int ms, int dx, int dy, bool mirror, MeS
     if (cur && ty >= cy0 && ty < cy1) {
       int sj = ty - sy;
       while (next <= sj) {  // rows above the clip are inflated and dropped
-        d->dest_start = d->dest = row_;
-        d->dest_limit = row_ + w;
-        int res = uzlib_uncompress(d);
-        if (res < 0 || d->dest != d->dest_limit) {
+        if (!inflateRow(row_, w, sink)) {
           sink.endRect();
           lastReset_ = true;
           return E_INFLATE;
@@ -198,17 +194,27 @@ int MeDecoder::drawSprite(uint32_t off, int ms, int dx, int dy, bool mirror, MeS
   return ms ? ms : 1;
 }
 
-int MeDecoder::inflateRects(uint32_t zoff, uint32_t zbytes, const uint16_t* rects, int nr, MeSink& sink) {
+bool MeDecoder::inflateRow(uint8_t* dst, int n, MeSink& sink) {
   TINF_DATA* d = &ctx_.d;
+  d->dest_start = d->dest = dst;
+  for (int done = 0; done < n;) {
+    int k = n - done < PUMP_BYTES ? n - done : PUMP_BYTES;
+    d->dest_limit = dst + done + k;
+    int res = uzlib_uncompress(d);
+    if (res < 0 || d->dest != d->dest_limit) return false;
+    done += k;
+    sink.pump();
+  }
+  return true;
+}
+
+int MeDecoder::inflateRects(uint32_t zoff, uint32_t zbytes, const uint16_t* rects, int nr, MeSink& sink) {
   inflateInit(zoff, zbytes);
   for (int i = 0; i < nr; i++) {
     int x = rects[4 * i], y = rects[4 * i + 1], w = rects[4 * i + 2], h = rects[4 * i + 3];
     sink.beginRect(x, y, w, h);
     for (int j = 0; j < h; j++) {
-      d->dest_start = d->dest = row_;
-      d->dest_limit = row_ + w;
-      int res = uzlib_uncompress(d);
-      if (res < 0 || d->dest != d->dest_limit) {
+      if (!inflateRow(row_, w, sink)) {
         sink.endRect();
         return E_INFLATE;
       }
