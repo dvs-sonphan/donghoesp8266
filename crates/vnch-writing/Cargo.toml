@@ -1,0 +1,9 @@
+[package]
+name = "vnch-writing"
+version = "0.1.0"
+description = "Tập viết VNCH: stroke data on the ô ly grid, curriculum, Vietnamese composition, animator, session (no_std)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

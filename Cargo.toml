@@ -1,0 +1,13 @@
+# Rust workspace for the Tập viết (handwriting) feature: core data + host tools.
+# The ESP8266 firmware stays C++/PlatformIO (src/); see docs/tap_viet_vnch_rust_spec.md §1.1.
+[workspace]
+resolver = "2"
+members = ["crates/vnch-writing", "tools/desktop-sim", "tools/asset-builder"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[profile.release]
+debug = false

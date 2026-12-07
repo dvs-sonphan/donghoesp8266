@@ -1,0 +1,10 @@
+[package]
+name = "asset-builder"
+version = "0.1.0"
+description = "Generates src/write/VnchData.h (PROGMEM) and src/write/WriteWeb.h from crates/vnch-writing"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vnch-writing = { path = "../../crates/vnch-writing" }
