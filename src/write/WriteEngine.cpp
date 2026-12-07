@@ -183,13 +183,13 @@ void WriteEngine::drawClock(bool force) {
   if (ses_.phase == PH_WRITING && ses_.remainingMs(ms)) sec = (int)(ms / 1000);
   if (!force && sec == clockShown_) return;
   clockShown_ = sec;
-  tft_->fillRect(176, 0, 64, HEAD - 1, BAR);
+  tft_->fillRect(172, 0, 68, HEAD - 1, BAR);
   if (sec < 0) return;
   char t[8];
   snprintf(t, sizeof t, "%02d:%02d", sec / 60, sec % 60);
   tft_->setTextColor(TEXT, BAR);
   tft_->setTextDatum(MR_DATUM);
-  tft_->drawString(t, SCREEN_W - 6, 18, 2);
+  tft_->drawString(t, SCREEN_W - 4, 18, 4);
 }
 
 void WriteEngine::drawHeader() {
