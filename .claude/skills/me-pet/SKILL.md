@@ -17,7 +17,7 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
   hold 2 s (mew cue) then release = sleep ⇄ wake; hold 10 s = Wi-Fi reset; alarm ringing → press stops
   it; screen dark → press only lights it 30 s. Serial: `btn`, `btn2`, `btnhold`. Alarms use the old screen.
 - Backlight on D6/GPIO12 PWM: 06–18h 100 %, 18–22h 50 %, 22–06h 10 %; clock/alarm always 100 %.
-- SPI stays 10 MHz (owner's stability choice). CPU 160 MHz (measured need: big frames 138→93 ms).
+- SPI 20 MHz (owner approved 2026-12-08, was 10 MHz; soaked 10 min, no errors). CPU 160 MHz (measured need: big frames 138→93 ms).
 - Weather over plain HTTP (BearSSL needs ~25 KB heap → crashed the Wi-Fi SDK).
 
 ## Owner control (web) and voice
