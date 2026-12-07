@@ -3,10 +3,11 @@
 //! (spec §3.2–3.3). Header 0..36 (fish bar, session clock), writing area 36..288, footer 288..320.
 
 use vnch_writing::compose::Line;
-use vnch_writing::{Y_MAX, Y_MIN};
+use vnch_writing::{UNIT, Y_MAX, Y_MIN};
+use vnch_writing::layout::{layout as core_layout, Layout as CoreLayout};
 
 use crate::canvas::{Canvas, Rgb};
-use crate::render::{self, Ink, StrokePath, View, GHOST, PAPER, PEN_DOT};
+use crate::render::{self, Ink, StrokePath, GHOST, PAPER, PEN_DOT};
 
 pub const W: usize = 240;
 pub const H: usize = 320;
@@ -32,24 +33,27 @@ pub struct Frame<'a> {
     pub hidden: bool,
 }
 
-/// Screen layout of a line: scale and origin so it fits the writing area, centred.
+/// Screen layout of a line (integer, shared with the firmware: `vnch_writing::layout`).
 pub struct Layout {
-    pub view: View,
-    /// Pen points 2 px apart (step in 1/16 units) and pen radius in pixels.
+    pub core: CoreLayout,
     pub step16: i32,
     pub pen_r: i32,
 }
 
 pub fn layout(line: &Line, slant: u8) -> Layout {
-    let paths = render::stroke_paths(line, slant, 16);
-    let (lo, hi) = render::x_extent(&paths);
-    let band = (Y_MAX - Y_MIN) as f32;
-    let area_h = (FOOT - HEAD) as f32;
-    let s = (area_h / (band + 12.0)).min((W as f32 - 20.0) / (hi - lo).max(1.0));
-    let base = HEAD as f32 + (area_h - band * s) / 2.0 + Y_MAX as f32 * s;
-    let ox = (W as f32 - (hi - lo) * s) / 2.0 - lo * s;
-    let pen_r = ((2.5 * s).round() as i32).clamp(1, 2);
-    Layout { view: View { ox, base, s }, step16: ((2.0 / s) * 16.0).round() as i32, pen_r }
+    let c = core_layout(line, slant);
+    Layout {
+        core: c,
+        step16: c.step16,
+        pen_r: c.pen_r,
+    }
+}
+
+impl Layout {
+    /// Pixel of a pen point (glyph units as f32, exact multiples of 1/16).
+    pub fn px(&self, p: (f32, f32)) -> (i32, i32) {
+        self.core.px((p.0 * 16.0).round() as i32, (p.1 * 16.0).round() as i32)
+    }
 }
 
 /// The pen points of the whole animation for this layout (what the firmware ticks through).
@@ -59,6 +63,33 @@ pub fn pen_points(line: &Line, slant: u8, l: &Layout) -> Vec<StrokePath> {
 
 pub fn total_points(paths: &[StrokePath]) -> usize {
     paths.iter().map(|p| p.pts.len()).sum()
+}
+
+/// The ô ly grid exactly as the firmware draws it (integer layout): a thin line every ô ly from
+/// Y_MIN to Y_MAX, the baseline (y = 0) bold 2 px, vertical lines every 4 ô ly.
+fn grid(c: &mut Canvas, l: &CoreLayout) {
+    let q = |c: Rgb| c.rgb565();
+    let mut y = Y_MIN;
+    while y <= Y_MAX {
+        let py = l.px(0, y as i32 * 16).1;
+        if (HEAD..FOOT).contains(&py) {
+            if y == 0 {
+                c.hline(0, W as i32 - 1, py, q(render::LINE_BASE));
+                c.hline(0, W as i32 - 1, py + 1, q(render::LINE_BASE));
+            } else {
+                c.hline(0, W as i32 - 1, py, q(render::LINE_THIN));
+            }
+        }
+        y += UNIT;
+    }
+    let top = l.px(0, Y_MAX as i32 * 16).1.max(HEAD);
+    let bot = l.px(0, Y_MIN as i32 * 16).1.min(FOOT - 1);
+    for k in -8..=8 {
+        let x = l.px(k * 4 * UNIT as i32 * 16, 0).0;
+        if (0..W as i32).contains(&x) {
+            c.vline(x, top, bot, q(render::LINE_THIN));
+        }
+    }
 }
 
 fn fish(c: &mut Canvas, cx: i32, cy: i32, on: bool) {
@@ -101,15 +132,15 @@ pub fn render(f: &Frame, font: &fontdue::Font) -> Canvas {
     }
     // writing area
     let l = layout(f.line, f.slant);
-    render::grid(&mut c, l.view, 0, W as i32 - 1, HEAD, FOOT - 1, l.view.ox);
+    grid(&mut c, &l.core);
     let paths = pen_points(f.line, f.slant, &l);
     if f.hidden {
         c.text(font, "?", W as f32 - 22.0, HEAD as f32 + 4.0, 20.0, q(PEN_DOT));
     } else {
         for p in &paths {
             for pt in &p.pts {
-                let (x, y) = l.view.px(*pt);
-                c.disc(x.round() as i32, y.round() as i32, l.pen_r, q(GHOST));
+                let (x, y) = l.px(*pt);
+                c.disc(x, y, l.pen_r, q(GHOST));
             }
         }
         let mut n = 0usize;
@@ -119,9 +150,9 @@ pub fn render(f: &Frame, font: &fontdue::Font) -> Canvas {
                 if n >= f.progress {
                     break 'outer;
                 }
-                let (x, y) = l.view.px(*pt);
-                c.disc(x.round() as i32, y.round() as i32, l.pen_r, q(f.ink.colour(p)));
-                last = Some((x.round() as i32, y.round() as i32));
+                let (x, y) = l.px(*pt);
+                c.disc(x, y, l.pen_r, q(f.ink.colour(p)));
+                last = Some((x, y));
                 n += 1;
             }
         }
@@ -130,8 +161,8 @@ pub fn render(f: &Frame, font: &fontdue::Font) -> Canvas {
                 c.disc(x, y, 4, q(PEN_DOT));
             } else if let Some(p) = paths.first() {
                 // nothing drawn yet: blink the starting point
-                let (x, y) = l.view.px(p.pts[0]);
-                c.disc(x.round() as i32, y.round() as i32, 4, q(PEN_DOT));
+                let (x, y) = l.px(p.pts[0]);
+                c.disc(x, y, 4, q(PEN_DOT));
             }
         }
     }

@@ -12,6 +12,7 @@ pub mod animator;
 pub mod compose;
 pub mod curriculum;
 pub mod glyphs;
+pub mod layout;
 pub mod path;
 pub mod session;
 pub mod slant;

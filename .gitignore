@@ -14,3 +14,4 @@ data/alarms.json
 
 # Rust workspace build output
 /target
+tools/write/.out/
