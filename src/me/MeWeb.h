@@ -39,6 +39,7 @@ a{color:var(--acc)}
 <button class="act" onclick="act('call')"><span>📣</span>Gọi Mè</button>
 <button class="act" onclick="act('pet')"><span>🤚</span>Vuốt ve</button>
 <button class="act" onclick="act('feed')"><span>🐟</span>Cho ăn</button>
+<button class="act" onclick="act('litter')"><span>🚽</span>Đi vệ sinh</button>
 <button class="act" onclick="act('play')"><span>🧶</span>Chơi</button>
 <button class="act" onclick="act('sleep')"><span>😴</span>Ru ngủ</button>
 <button class="act" onclick="act('wake')"><span>☀️</span>Đánh thức</button>

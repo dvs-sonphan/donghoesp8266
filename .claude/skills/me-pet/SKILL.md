@@ -12,7 +12,7 @@ Spec: `docs/me_autonomous_cat_spec.md`. Resource audit + measured numbers:
 `docs/me_esp8266_resource_audit_checklist.md`. Flashing basics: skill `esp8266-flash`.
 
 ## Owner decisions (do not change without asking)
-- Mè is the default screen. Button (`onTap`/`onSleepHold` in `main.cpp`): 1 tap = Mè reacts
+- Mè is the default screen. Button (`onTap`/`onSleepHold` in `main.cpp`): 3 taps = litter box (`act litter`, serial `btn3`); 1 tap = Mè reacts
   (rotates through `ROT[]`: call, walk, pet, leap, jump, play, cross, hop, butterfly, pounce, peek, bow, zoom; asleep → ear twitch via `MePet::twitch`, stays asleep); 2 taps = clock 20 s;
   hold 2 s (mew cue) then release = sleep ⇄ wake; hold 10 s = Wi-Fi reset; alarm ringing → press stops
   it; screen dark → press only lights it 30 s. Serial: `btn`, `btn2`, `btnhold`. Alarms use the old screen.
@@ -150,3 +150,7 @@ VnchData.h / WriteWeb.h / golden.txt are stale). `src/write/WriteEngine.*` = TFT
 - Tập viết look (device + sim, keep in step): slanted ink is thin (r-1) going up and thick (r) going down when `penR` = 2;
   stage 3-4 lessons draw light ghost connectors between letters of a word (`drawLigatures`); words cá gà nhà lá nơ mè show a
   24×24 icon in the footer (`tools/write/make_icons.py` → `src/write/WriteIcons.h`, 432 B).
+- Litter box (group LITTER, clip `sit_litter`, owner act `litter`, web button, 3 taps): the box is a `litter` pose param drawn
+  in the bowl's and kibble's colours on purpose (a new colour shifted the palette and grew every other clip by ~190 KB).
+  Between frames only paws/eyes/ears change: a whole-cat frame costs ~10 KB, this clip 16 KB. Brain: ≤4 visits/day,
+  ≥150 min apart, likelier within 40 min after a meal (MeBrain::LITTER_*); host-tested.

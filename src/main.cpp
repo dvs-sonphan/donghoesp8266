@@ -1382,6 +1382,12 @@ void onTap(int taps) {
     writeSync();
     return;
   }
+  if (taps >= 3) {  // 3 taps = Mè goes to her litter box
+    if (screenMode != SCREEN_ME) showMeScreen();
+    me.act("litter", millis());
+    Serial.println(F("[btn] x3 -> litter"));
+    return;
+  }
   if (taps >= 2) {
     showClockScreen();
     Serial.println(F("[btn] x2 -> clock"));
@@ -1559,6 +1565,7 @@ void loopBody() {
           // giả lập nút (kiểm thử): btn = 1 bấm, btn2 = 2 bấm, btnhold = giữ 2 s
           else if (serialLine == "btn") { if (isAlarmRinging) stopAlarmByButton(); else if (screenDark()) wakeScreen(); else onTap(1); }
           else if (serialLine == "btn2") onTap(2);
+          else if (serialLine == "btn3") onTap(3);
           else if (serialLine == "wr") write.printStat();
           else if (serialLine == "wr tired") write.debugTired();
           else if (serialLine == "btnhold") onSleepHold();

@@ -522,7 +522,7 @@ void MePet::command(const String& cmd, uint32_t now) {
   } else if (cmd.startsWith("me act ")) {
     String a = cmd.substring(7);
     a.trim();
-    if (!act(a.c_str(), now)) Serial.println(F("[me] acts: call pet feed play sleep wake free"));
+    if (!act(a.c_str(), now)) Serial.println(F("[me] acts: call pet feed play sleep wake litter free"));
   } else if (cmd.startsWith("me snd ")) {
     String a = cmd.substring(7);
     a.trim();
@@ -573,6 +573,7 @@ bool MePet::act(const char* a, uint32_t now) {
       {"purr", "sit_purr", POSE_SIT, 120000, SND_NONE},     {"butterfly", "sit_butterfly", POSE_SIT, 60000, SND_NONE},
       {"leap", "stand_leap", POSE_SIT, 60000, SND_NONE},    {"cross", "stand_cross", POSE_SIT, 60000, SND_NONE},
       {"pounce", "stand_pounce", POSE_SIT, 60000, SND_NONE},
+      {"litter", "sit_litter", POSE_SIT, 60000, SND_NONE},
   };
   if (strcmp(a, "free") == 0) {  // back to her own routine
     world_.holdPose = POSE_COUNT;

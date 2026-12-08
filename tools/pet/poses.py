@@ -85,6 +85,13 @@ EAT_DOWN = v(SIT, by=246, bry=64, hy=206, lid=1.0, bowl=1.0,
              sly=258, sry=258, ear_l=4, ear_r=4)
 EAT_CHEW = v(EAT_DOWN, mouth=0.3)
 
+# litter box: she steps in, scratches the sand, squats, covers it up
+# Only small parts change between frames (paws, eyes, ears): a whole-cat frame costs ~10 KB of flash.
+LITTER_SIT = v(SIT, litter=1.0)
+LITTER_DIG_L = v(LITTER_SIT, plx=86, ply=282, sly=242)
+LITTER_DIG_R = v(LITTER_SIT, prx=154, pry=282, sry=242)
+LITTER_SQUAT = v(LITTER_SIT, lid=0.7, ear_l=5, ear_r=5, pw=7.0)
+
 # playing: viewer-right paw batting at the tail tip
 PLAY_READY = v(SIT, pdx=5, pdy=4, pw=9.0, ear_l=-6, ear_r=-6, tilt=-6)
 PLAY_SWIPE = v(PLAY_READY, paw_r_front=1, srx=148, sry=226, prx=184, pry=210, t3x=232, t3y=236, t2x=232)

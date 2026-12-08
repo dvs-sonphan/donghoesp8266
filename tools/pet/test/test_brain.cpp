@@ -70,7 +70,8 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
   double phaseTime[PH_COUNT] = {0}, asleepTime[PH_COUNT] = {0};
   int groupCount[G_COUNT] = {0}, clipCount[ME_CLIP_COUNT] = {0};
   int eatsPerMeal[8][PH_COUNT] = {{0}};
-  double lastRare = -1e18;
+  double lastRare = -1e18, lastLitter = -1e18;
+  int littersPerDay[8] = {0};
   int breezePlays = 0, breezeOpportunities = 0, watchPending = 0, watchLatencyMax = 0;
   uint8_t prevSpeed = 0;
   double justOnAt = -1;
@@ -115,6 +116,12 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
       if (ci.group == G_RARE) {
         CHECK(ms - lastRare >= MeBrain::RARE_COOLDOWN_MS, "rare clip %s too soon", ci.name);
         lastRare = ms;
+      }
+      if (ci.group == G_LITTER) {
+        CHECK(timeValid && !asleep(before), "%s without clock / while asleep", ci.name);
+        CHECK(ms - lastLitter >= MeBrain::LITTER_GAP_MS, "litter visit %s too soon", ci.name);
+        lastLitter = ms;
+        littersPerDay[(w.dayOfYear - 100) % 8]++;
       }
       if (ci.group == G_EAT) {
         CHECK(timeValid && (ph == PH_BREAKFAST || ph == PH_DINNER), "%s outside a meal", ci.name);
@@ -161,6 +168,9 @@ static void testBrain(int days, bool timeValid, uint32_t seed) {
       CHECK(eatsPerMeal[d][PH_BREAKFAST] == 1, "day %d breakfast eaten %d times", d, eatsPerMeal[d][PH_BREAKFAST]);
       CHECK(eatsPerMeal[d][PH_DINNER] == 1, "day %d dinner eaten %d times", d, eatsPerMeal[d][PH_DINNER]);
     }
+    for (int d = 0; d < days && d < 8; d++)
+      CHECK(littersPerDay[d] >= 1 && littersPerDay[d] <= MeBrain::LITTER_PER_DAY, "day %d: %d litter visits", d,
+            littersPerDay[d]);
     CHECK(breezePlays > 0, "never enjoyed the fan");
     CHECK(groupCount[G_FAN] > 0, "never reacted to the fan");
     CHECK(watchLatencyMax <= 120, "fan watch latency %d s", watchLatencyMax);

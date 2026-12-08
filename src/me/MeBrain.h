@@ -37,6 +37,9 @@ struct MeWorld {
 class MeBrain {
  public:
   static const uint32_t RARE_COOLDOWN_MS = 20UL * 60000;
+  // litter box: at most LITTER_PER_DAY visits a day, at least LITTER_GAP_MS apart; likelier soon after a meal
+  static const uint32_t LITTER_GAP_MS = 150UL * 60000, LITTER_AFTER_MEAL_MS = 40UL * 60000;
+  static const uint8_t LITTER_PER_DAY = 4;
 
   void begin(uint32_t seed, MePose start = POSE_SIT);
   MePose pose() const { return pose_; }
@@ -71,4 +74,8 @@ class MeBrain {
   bool rareEver_ = false;
   int ateDay_ = -1, atePhase_ = -1;
   bool reactedFan_ = false;
+  uint32_t lastLitter_ = 0, ateMs_ = 0;
+  bool litterEver_ = false, ateEver_ = false;
+  int litterDay_ = -1;
+  uint8_t litterCount_ = 0;
 };

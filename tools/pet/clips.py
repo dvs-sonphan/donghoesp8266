@@ -16,7 +16,7 @@ from catmodel import lerp_pose
 from poses import *  # noqa: F401,F403
 from poses import REST, mirror, v
 
-GROUPS = ["IDLE", "OBSERVE", "GROOM", "PLAY", "EAT", "REST", "SLEEPY", "SLEEP", "WAKE", "RARE", "BREEZE", "FAN"]
+GROUPS = ["IDLE", "OBSERVE", "GROOM", "PLAY", "EAT", "REST", "SLEEPY", "SLEEP", "WAKE", "RARE", "BREEZE", "FAN", "LITTER"]
 # fan side a clip is made for: "L" fan on the left (wind blows to the right), "R" fan on the right,
 # "D" ceiling fan (wind from above), "C" fan straight up (watching only), "" not fan related
 FAN_SIDES = ["", "L", "R", "D", "C"]
@@ -266,6 +266,14 @@ CLIPS = [
          + [loop([to(EAT_CHEW, 1, 160), to(EAT_DOWN, 1, 160)], 10)]
          + [to(v(SIT_B, bowl=1.0), 5, 90), to(v(SIT_LICKLIPS, bowl=1.0), 2, 80), hold(300),
             to(v(SIT_B, bowl=1.0), 2, 80), hold(400), to(SIT_B, 4, 110)]),
+    # every distinct frame is ~8 KB of flash: keep the unique poses few (loops and repeats are free)
+    clip("sit_litter", "SIT", "SIT", "LITTER",
+         [to(LITTER_SIT, 1, 140), hold(600), to(LITTER_DIG_L, 1, 130), to(LITTER_DIG_R, 1, 130),
+          loop([to(LITTER_DIG_L, 1, 130), to(LITTER_DIG_R, 1, 130)], 3),
+          to(LITTER_SQUAT, 1, 150), hold(3600),
+          to(LITTER_DIG_L, 1, 130), to(LITTER_DIG_R, 1, 130),
+          loop([to(LITTER_DIG_L, 1, 130), to(LITTER_DIG_R, 1, 130)], 4),
+          to(LITTER_SIT, 1, 130), hold(600), to(SIT_B, 1, 140)]),
     clip("sit_sneeze", "SIT", "SIT", "RARE",
          [to(SIT_SQUINT, 2, 90), hold(500), to(SIT_SNEEZE, 1, 120), hold(150), to(SIT_WIDE, 2, 80), hold(500)]
          + blink(SIT_B, SIT_HALF, SIT_CLOSED)),

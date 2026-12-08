@@ -27,6 +27,9 @@ void MeBrain::begin(uint32_t seed, MePose start) {
   rareEver_ = false;
   ateDay_ = atePhase_ = -1;
   reactedFan_ = false;
+  litterEver_ = ateEver_ = false;
+  litterDay_ = -1;
+  litterCount_ = 0;
 }
 
 uint32_t MeBrain::rand32() {  // xorshift32
@@ -134,6 +137,14 @@ float MeBrain::weight(int c, const MeWorld& w, MePhase ph, uint32_t nowMs) const
       wt = (meal && !ate && w.timeValid) ? 80 : 0;
       break;
     }
+    case G_LITTER: {
+      // needs the clock (a day count), spaced out, never more than a few a day; soon after a meal
+      const uint8_t today = litterDay_ == w.dayOfYear ? litterCount_ : 0;
+      const bool spaced = !litterEver_ || nowMs - lastLitter_ >= LITTER_GAP_MS;
+      const bool afterMeal = ateEver_ && nowMs - ateMs_ < LITTER_AFTER_MEAL_MS;
+      wt = (w.timeValid && spaced && today < LITTER_PER_DAY) ? (afterMeal ? 20.0f : 4.0f) : 0;
+      break;
+    }
     case G_BREEZE:
       // Mè loves the fan: when the breeze reaches her, enjoying it dominates
       wt = (w.fanSpeed && w.fanOnMe && ci.fan == w.fanSide) ? 45.0f + 10.0f * w.fanSpeed : 0;
@@ -200,6 +211,14 @@ void MeBrain::finished(int c, uint32_t nowMs, const MeWorld& w) {
   if (ci.group == G_EAT) {
     ateDay_ = w.dayOfYear;
     atePhase_ = phase(w);
+    ateMs_ = nowMs;
+    ateEver_ = true;
+  }
+  if (ci.group == G_LITTER) {
+    litterCount_ = (litterDay_ == w.dayOfYear ? litterCount_ : 0) + 1;
+    litterDay_ = w.dayOfYear;
+    lastLitter_ = nowMs;
+    litterEver_ = true;
   }
 }
 

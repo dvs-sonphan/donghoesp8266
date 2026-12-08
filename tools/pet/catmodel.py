@@ -33,6 +33,9 @@ TONGUE = (214, 120, 132)
 BOWL = (196, 74, 64)
 BOWL_DARK = (150, 52, 46)
 FOOD = (150, 100, 60)
+# litter box colours are the bowl's and the kibble's: new colours would cost the whole palette
+TRAY, TRAY_DARK, TRAY_LIGHT = BOWL, BOWL_DARK, (226, 120, 104)
+SAND, SAND_DARK = FOOD, (120, 76, 44)
 HIND = (50, 53, 60)
 BF_WING = (250, 196, 64)
 BF_SPOT = (226, 110, 40)
@@ -58,7 +61,7 @@ DEFAULT = dict(
     # mouth
     mouth=0.0, tongue=0.0,
     # extras
-    bowl=0.0, jump=0.0, flip=0,
+    bowl=0.0, litter=0.0, jump=0.0, flip=0,
     # breeze from a fan: strength 0..1, wdir = x-direction the air travels
     # (+1 from a fan on the left, -1 from the right, 0 from above), flut = flutter phase 0..1
     wind=0.0, wdir=0.0, flut=0.0,
@@ -468,6 +471,35 @@ def bowl_layer(alpha):
     return img
 
 
+def _fade(img, alpha):
+    if alpha < 1:
+        a = np.asarray(img.split()[3]).astype(np.float32) * alpha
+        img.putalpha(Image.fromarray(a.astype(np.uint8)))
+    return img
+
+
+def litter_back_layer(alpha):
+    """The litter box seen from the front: sand and the far rim, behind Mè."""
+    img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    ell(d, 120, 286, 70, 16, TRAY_DARK)
+    ell(d, 120, 288, 64, 12, SAND)
+    for x, y in [(86, 289), (102, 293), (121, 285), (140, 292), (156, 288), (112, 289), (132, 289)]:
+        ell(d, x, y, 3, 1.6, SAND_DARK)
+    return _fade(img, alpha)
+
+
+def litter_front_layer(alpha):
+    """Front wall of the litter box, in front of Mè's paws, with a little scoop of sand heaped on it."""
+    img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.polygon([(_s(50), _s(292)), (_s(190), _s(292)), (_s(182), _s(316)), (_s(58), _s(316))], fill=TRAY)
+    d.polygon([(_s(50), _s(292)), (_s(190), _s(292)), (_s(188), _s(299)), (_s(52), _s(299))], fill=TRAY_LIGHT)
+    ell(d, 120, 316, 62, 4, TRAY_DARK)
+    line(d, [(60, 307), (180, 307)], TRAY_DARK + (255,), 1.6)
+    return _fade(img, alpha)
+
+
 def butterfly_layer(p):
     """Small yellow butterfly at screen position (bfx, bfy) (not scaled with the cat)."""
     img = Image.new("RGBA", (_s(W), _s(H)), (0, 0, 0, 0))
@@ -660,6 +692,8 @@ def render(p, bush=True, night=False):
     sh = sh.filter(ImageFilter.GaussianBlur(_s(4)))
     bg.alpha_composite(_place(sh))
 
+    if p["litter"] > 0.005:
+        bg.alpha_composite(lit(_place(litter_back_layer(p["litter"]))))
     if p["side"]:
         cat = side_cat_layer(p)
     else:
@@ -679,6 +713,8 @@ def render(p, bush=True, night=False):
         cat = cat.transform(cat.size, Image.AFFINE, (1, 0, 0, 0, 1, _s(p["jump"])), resample=Image.BICUBIC)
     if p["bowl"] > 0.005:
         cat.alpha_composite(bowl_layer(p["bowl"]))
+    if p["litter"] > 0.005:
+        cat.alpha_composite(litter_front_layer(p["litter"]))
     bg.alpha_composite(lit(_place(cat)))
     if p["bf"] > 0.01:
         bg.alpha_composite(lit(butterfly_layer(p)))
